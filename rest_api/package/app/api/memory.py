@@ -1,7 +1,7 @@
 """User-controlled long-term memory API."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 
 from package.app.api.call_service import acall_service
 from package.app.auth.auth_bearer import JWTBearer
@@ -9,6 +9,7 @@ from package.app.schemas import (
     BaseResponseSchema, UserMemoryEnabledSchema, UserMemoryItemSchema,
     UserMemoryListSchema, UserMemoryWriteSchema,
 )
+from package.app.schemas.memory import UserProcedureListSchema, UserProcedureStatusSchema
 from package.app.settings import settings
 
 memory_router = APIRouter(
@@ -63,3 +64,46 @@ async def clear_memories(request: Request, response: Response):
 @memory_router.put("/enabled", response_model=dict | BaseResponseSchema)
 async def set_memory_enabled(req: UserMemoryEnabledSchema, request: Request, response: Response):
     return await _call("user_memory_set_enabled", {**_identity(request), **req.model_dump()}, response)
+
+
+@memory_router.get("/procedures", response_model=UserProcedureListSchema | BaseResponseSchema)
+async def get_procedures(
+    request: Request,
+    response: Response,
+    limit: int = Query(20, ge=1, le=50),
+):
+    return await _call("user_procedure_review", {**_identity(request), "limit": limit}, response)
+
+
+@memory_router.post(
+    "/procedures/{skill_id}/{version}/activate",
+    response_model=UserProcedureStatusSchema | BaseResponseSchema,
+)
+async def activate_procedure(
+    skill_id: str,
+    version: int,
+    request: Request,
+    response: Response,
+):
+    return await _call(
+        "user_procedure_activate",
+        {**_identity(request), "skill_id": skill_id, "version": version},
+        response,
+    )
+
+
+@memory_router.post(
+    "/procedures/{skill_id}/{version}/deprecate",
+    response_model=UserProcedureStatusSchema | BaseResponseSchema,
+)
+async def deprecate_procedure(
+    skill_id: str,
+    version: int,
+    request: Request,
+    response: Response,
+):
+    return await _call(
+        "user_procedure_deprecate",
+        {**_identity(request), "skill_id": skill_id, "version": version},
+        response,
+    )

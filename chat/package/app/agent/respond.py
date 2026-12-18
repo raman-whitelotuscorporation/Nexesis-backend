@@ -318,9 +318,19 @@ def _finish_reason(chunk: Any) -> str:
     return ""
 
 
-async def _stream_response(model: Any, messages: list[Any]) -> tuple[str, str]:
-    parts: list[str] = []
+async def _stream_response(
+    model: Any, messages: list[Any], parts: list[str] | None = None, *, label: str = "",
+) -> tuple[str, str]:
+    """Stream one answer. ``parts`` (optional) lets the caller see whether any text
+    was produced before a failure; usage is logged when the provider reports it."""
+    import time as _time
+
+    from package.app.agent.llm_usage import record_llm_usage
+
+    parts = parts if parts is not None else []
     finish_reason = ""
+    usage: Any = None
+    started = _time.perf_counter()
     async for chunk in model.astream(messages):
         content = _content_to_str(getattr(chunk, "content", ""))
         if content:
@@ -328,18 +338,48 @@ async def _stream_response(model: Any, messages: list[Any]) -> tuple[str, str]:
         observed_reason = _finish_reason(chunk)
         if observed_reason:
             finish_reason = observed_reason
+        chunk_usage = getattr(chunk, "usage_metadata", None)
+        if chunk_usage:
+            usage = chunk_usage
+    record_llm_usage(
+        "respond", label or str(settings.MODEL_NAME), usage,
+        latency_ms=int((_time.perf_counter() - started) * 1000),
+    )
     return "".join(parts), finish_reason
 
 
 async def _generate(messages: list[Any]) -> str:
-    """Stream the answer and retry once with a larger budget when it is truncated."""
-    text, finish_reason = await _stream_response(get_respond_llm(), messages)
+    """Stream the answer and retry once with a larger budget when it is truncated.
+
+    If the primary answer model fails BEFORE it produced any text and
+    ``RESPOND_FALLBACK_MODEL`` is set, the answer is generated once with that model
+    (a failure after text was streamed is not retried, so the user never sees
+    duplicated output).
+    """
+    produced: list[str] = []
+    fallback_used = ""
+    try:
+        text, finish_reason = await _stream_response(get_respond_llm(), messages, produced)
+    except Exception as exc:
+        fallback_model = str(settings.RESPOND_FALLBACK_MODEL or "").strip()
+        if produced or not fallback_model or fallback_model == str(settings.MODEL_NAME):
+            raise
+        logger.warning(
+            "respond_model_fallback primary_error=%s fallback=%s", type(exc).__name__, fallback_model,
+        )
+        from package.app.agent.llm_factory import make_llm
+        fallback_used = fallback_model
+        text, finish_reason = await _stream_response(
+            make_llm(fallback_model).bind(temperature=settings.RESPOND_TEMPERATURE), messages,
+            label=fallback_model,
+        )
     length_reasons = {"length", "max_tokens", "token_limit", "max_output_tokens"}
     if finish_reason not in length_reasons:
         return text
 
     base_budget = max(1, int(settings.MAX_TOKENS))
-    context_cap = max(1, int(settings.CONTEXT_WINDOW) - 1024)
+    from package.app.agent.context_budget import respond_context_window
+    context_cap = max(1, respond_context_window() - 1024)
     retry_budget = min(max(base_budget + 1, int(settings.LLM_LENGTH_RETRY_MAX_TOKENS)), context_cap)
     if retry_budget <= base_budget:
         logger.warning("respond_output_truncated retry_skipped base_tokens=%d", base_budget)
@@ -349,7 +389,11 @@ async def _generate(messages: list[Any]) -> str:
         "respond_output_truncated retrying base_tokens=%d retry_tokens=%d",
         base_budget, retry_budget,
     )
-    retry_model = get_respond_llm().bind(max_tokens=retry_budget)
+    if fallback_used:
+        from package.app.agent.llm_factory import make_llm
+        retry_model = make_llm(fallback_used).bind(temperature=settings.RESPOND_TEMPERATURE, max_tokens=retry_budget)
+    else:
+        retry_model = get_respond_llm().bind(max_tokens=retry_budget)
     retried_text, retry_reason = await _stream_response(retry_model, messages)
     if retry_reason in length_reasons:
         logger.warning("respond_output_truncated_after_retry retry_tokens=%d", retry_budget)
@@ -399,10 +443,30 @@ async def llm_node(state: AgentState) -> dict[str, Any]:
 def _fallback_from_current_results(state: AgentState) -> str:
     """Produce a factual answer from current tool envelopes if the answer model fails."""
     lines: list[str] = []
-    awaiting = state.get("awaiting_confirmation") or []
+    awaiting = [row for row in (state.get("awaiting_confirmation") or []) if isinstance(row, dict)]
     if awaiting:
-        targets = [str(row.get("target") or "the selected item") for row in awaiting if isinstance(row, dict)]
-        lines.append("I prepared the requested action and it is awaiting your confirmation: " + ", ".join(dict.fromkeys(targets)) + ".")
+        summaries = list(dict.fromkeys(
+            str(row.get("summary") or row.get("target") or "The requested change").strip()
+            for row in awaiting
+        ))
+        if len(summaries) == 1:
+            lines.append(
+                "Ready when you are. This has NOT been executed yet:\n"
+                f"• {summaries[0]}\n\n"
+                "Reply **Confirm** to execute this exact action, or **Cancel** to drop it."
+            )
+        else:
+            lines.append(
+                f"I prepared {len(summaries)} changes. They have NOT been executed yet:\n"
+                + "\n".join(f"• {summary}" for summary in summaries)
+                + "\n\nReply **confirm all** to run them in order, or tell me which one to approve."
+            )
+    for action in state.get("approved_actions") or []:
+        if isinstance(action, dict) and str(action.get("status") or "").casefold() == "approved":
+            lines.append("The action was approved but provider execution is not recorded; it is NOT confirmed complete.")
+    for action in state.get("inflight_actions") or []:
+        if isinstance(action, dict) and str(action.get("status") or "").casefold() in {"executing", "unknown", "expired"}:
+            lines.append("The action is still processing or its provider outcome is unverified. It is NOT confirmed complete.")
     for envelope in state.get("envelopes") or []:
         if not isinstance(envelope, dict):
             continue
@@ -422,26 +486,192 @@ def _fallback_from_current_results(state: AgentState) -> str:
     return sanitize_response_text(str(state.get("response_brief") or ""))
 
 
+_WRITE_OFFER_RE = re.compile(
+    r"(?:would you like me to|do you want me to|shall i|should i|(?:please )?(?:reply )?confirm)"
+    r"[^?\n]{0,80}?\b(?:post|send|create|add|update|delete|execute)\b|not been executed",
+    re.IGNORECASE,
+)
+_YES = {"yes", "yes please", "yeah", "yep", "yup", "sure", "confirm", "confirmed", "approve",
+        "approved", "proceed", "please proceed", "go ahead", "do it", "execute", "ok", "okay",
+        "confirm all", "approve all", "confirm both", "yes confirm", "confirm it", "yes send it", "send it"}
+
+
+def _unbacked_confirmation(state: AgentState) -> bool:
+    """True when the user said yes to a write offer (messages: offer, then yes)."""
+    turns = [
+        (str(getattr(m, "type", "")), str(getattr(m, "content", "")))
+        for m in state.get("messages") or []
+    ]
+    if len(turns) < 2 or turns[-1][0] != "human" or turns[-2][0] != "ai":
+        return False
+    reply = re.sub(r"[^a-z]+", " ", turns[-1][1].casefold()).strip()
+    return reply in _YES and bool(_WRITE_OFFER_RE.search(turns[-2][1]))
+
+
+def _mutation_safety_response(state: AgentState) -> str | None:
+    """Return a deterministic non-success response when no verified write exists.
+
+    The response LLM is intentionally bypassed for pending, failed, partial or
+    uncertain mutations. This both prevents unsupported success claims and saves
+    a second model request on precisely the turns where the execution state is
+    already known by the runtime.
+    """
+    envelopes = [row for row in (state.get("envelopes") or []) if isinstance(row, dict)]
+    write_rows = [
+        row for row in envelopes
+        if str(row.get("_provenance_category") or "").upper() in {"WRITE", "DESTRUCTIVE"}
+    ]
+    awaiting = state.get("awaiting_confirmation") or []
+    approved = [
+        row for row in (state.get("approved_actions") or [])
+        if isinstance(row, dict) and str(row.get("status") or "").casefold() == "approved"
+    ]
+    inflight = [
+        row for row in (state.get("inflight_actions") or [])
+        if isinstance(row, dict) and str(row.get("status") or "").casefold() in {"executing", "unknown", "expired"}
+    ]
+
+    if not (write_rows or awaiting or approved or inflight) and _unbacked_confirmation(state):
+        return (
+            "Nothing was executed. I could not match your reply to a prepared action. "
+            "Please tell me again what to change, and I will prepare it for your confirmation."
+        )
+
+    # Even if request-intent metadata was incomplete, a current-turn write
+    # lifecycle state must never be handed to the answer model for interpretation.
+    if not state.get("requested_mutation") and not (write_rows or awaiting or approved or inflight):
+        return None
+
+    if awaiting or approved or inflight:
+        details = _fallback_from_current_results({**state, "response_brief": ""})
+        return details or (
+            "The requested change has NOT been completed. It is pending confirmation or execution; "
+            "no successful provider result is recorded."
+        )
+
+    unsuccessful = [
+        row for row in write_rows
+        if str(row.get("status") or "").casefold() != "success"
+        or str(row.get("_execution_outcome") or "").casefold() != "succeeded"
+    ]
+    if unsuccessful:
+        details = _fallback_from_current_results({**state, "response_brief": ""})
+        statuses = {str(row.get("status") or "").casefold() for row in unsuccessful}
+        if "unknown" in statuses:
+            prefix = "The requested change is NOT confirmed complete because the provider outcome is unknown."
+        elif "partial" in statuses:
+            prefix = "The requested change was only partially completed; it is NOT fully complete."
+        else:
+            prefix = "The requested change did NOT complete successfully."
+        return prefix + ("\n\n" + details if details else "")
+
+    return None
+
+
 async def _respond(state: AgentState) -> dict[str, Any]:
     if state.get("direct_response") and str(state.get("tool_output") or "").strip():
         return {"messages": [AIMessage(content=sanitize_verifier_text(str(state["tool_output"])))]}
     if state.get("selection_payload"):
         return {"messages": [AIMessage(content=str(state["selection_payload"]))]}
 
+    guarded_response = _mutation_safety_response(state)
+    if guarded_response:
+        text = sanitize_verifier_text(guarded_response)
+        return {"messages": [AIMessage(content=text)], "tool_output": text, "citations": [], "verification": {}}
+
     packet, citations, doc_text = build_evidence(state)
-    context = build_conversation_context(
-        state.get("messages") or [], memory=None, rolling_summary=state.get("rolling_summary"),
-        user_memory_text=str(state.get("user_memory_text") or ""), max_chars=3000,
+    from package.app.agent.context_budget import (
+        attach_current_turn, select_history_window, fit_messages_to_budget,
+        input_budget_tokens, PromptBudgetExceeded, respond_context_window,
     )
-    human = (
-        f"User question:\n{state.get('original_question') or ''}\n\n"
-        f"Response brief from the planning step (guidance only, may be empty):\n{state.get('response_brief') or '(none)'}\n\n"
-        + (context + "\n\n" if context else "")
-        + "Evidence packet:\n"
+    from package.app.agent.context_pack import assemble_context_pack
+    from package.app.agent.history_context import retrieved_block, summary_system_section, user_memory_block
+    from package.app.agent.token_estimate import estimate_tokens
+
+    pack = state.get("context_pack")
+    if pack is None:
+        pack = assemble_context_pack(state.get("messages") or [], state.get("rolling_summary"))
+    execution_note = ""
+    if not any(
+        str(row.get("_provenance_category") or "").upper() in {"WRITE", "DESTRUCTIVE"}
+        for row in state.get("envelopes") or [] if isinstance(row, dict)
+    ):
+        # Intent detection is heuristic, so the answer model still writes the reply
+        # (it may be a clarifying question or a draft) but is told what really ran.
+        execution_note = (
+            "Execution status: no change was made in any connected service during this turn. "
+            "Do not say or imply that anything was created, sent, updated or deleted during this turn.\n\n"
+        )
+    evidence_block = (
+        "Evidence packet:\n"
         + structured_untrusted_block("evidence", packet, max_chars=settings.MAX_EVIDENCE_CHARS + 6000)
     )
-    messages = [SystemMessage(content=RESPOND_SYSTEM_PROMPT), HumanMessage(content=human)]
+    # The answer step gets the same chat-native history as the planner, minus
+    # whatever room the evidence packet needs.
+    respond_window = respond_context_window()
+    retry_completion_reserve = min(
+        max(int(settings.MAX_TOKENS), int(settings.LLM_LENGTH_RETRY_MAX_TOKENS)),
+        max(1, respond_window - 1024),
+    )
+    # History for the answer is bounded by BOTH the configured history budget (the same one the
+    # planner used) and this model's real input room, so it never exceeds what the planner saw.
+    hard_input = input_budget_tokens(
+        window=respond_window, completion_tokens=retry_completion_reserve,
+        fraction=settings.CONTEXT_INPUT_FRACTION,
+        safety_tokens=max(256, int(settings.CONTEXT_OVERHEAD_TOKENS)),
+    )
+    respond_budget = max(
+        0,
+        min(hard_input, int(pack.budget_tokens))
+        - pack.summary_tokens - pack.retrieved_tokens - estimate_tokens(evidence_block),
+    )
+    from package.app.agent.context_pack import _window_anchor
+    window = select_history_window(
+        state.get("messages") or [], budget_tokens=respond_budget,
+        min_message_id=_window_anchor(getattr(pack, "summary_cursor", 0)),
+    )
+    human = (
+        (retrieved_block(pack.retrieved_text) + "\n\n" if pack.retrieved_text else "")
+        + (user_memory_block(str(state.get("user_memory_text") or "")) + "\n\n" if state.get("user_memory_text") else "")
+        + f"CURRENT USER MESSAGE:\nUser question:\n{state.get('original_question') or ''}\n\n"
+        f"Response brief from the planning step (guidance only, may be empty):\n{state.get('response_brief') or '(none)'}\n\n"
+        + execution_note
+        + evidence_block
+    )
+    messages = [
+        SystemMessage(content=RESPOND_SYSTEM_PROMPT + summary_system_section(pack.summary_text)),
+        *[
+            (AIMessage if item["role"] == "assistant" else HumanMessage)(content=item["content"])
+            for item in attach_current_turn(window.messages, human)
+        ],
+    ]
     try:
+        provider_messages = [
+            {"role": "system" if isinstance(item, SystemMessage) else "assistant" if isinstance(item, AIMessage) else "user",
+             "content": _content_to_str(item.content)}
+            for item in messages
+        ]
+        try:
+            provider_messages, _fit = fit_messages_to_budget(
+                provider_messages,
+                input_budget_tokens(
+                    window=respond_window, completion_tokens=retry_completion_reserve,
+                    fraction=settings.CONTEXT_INTURN_MAX_FRACTION,
+                    safety_tokens=256,
+                ),
+            )
+        except PromptBudgetExceeded as exc:
+            logger.warning(
+                "respond_prompt_rejected session=%s estimated=%d available=%d",
+                state.get("session_id"), exc.estimated_tokens, exc.available_tokens,
+            )
+            raise
+        messages = [
+            SystemMessage(content=item["content"]) if item["role"] == "system"
+            else AIMessage(content=item["content"]) if item["role"] == "assistant"
+            else HumanMessage(content=item["content"])
+            for item in provider_messages
+        ]
         text = sanitize_response_text(await _generate(messages))
     except Exception as exc:
         logger.warning(

@@ -222,7 +222,8 @@ async def execute_plugin_tool(
         from package.app.agent.capability_catalog import CapabilityCatalog
         from package.app.agent.trust import sensitive_target_errors, taint_arguments
         from package.app.agent.grounding import identifier_params
-        capability = CapabilityCatalog.from_registry(plugin_registry).get(f"{plugin}.{tool_name}")
+        capability_catalog = CapabilityCatalog.from_registry(plugin_registry)
+        capability = capability_catalog.get(f"{plugin}.{tool_name}")
         sensitive_params = capability.sensitive_params if capability else ()
         user_text = str(state.get("user_text_corpus") or state.get("original_question") or "")
         tool_results: list[str] = [str(state.get("tool_output") or "")]
@@ -256,40 +257,59 @@ async def execute_plugin_tool(
             context_map = capability.entity_context_params or {}
             lookup_entity_types = {
                 entity_type
-                for candidate_capability in CapabilityCatalog.from_registry(plugin_registry).all()
+                for candidate_capability in capability_catalog.all()
                 if candidate_capability.plugin == plugin
                 and str(candidate_capability.category).upper() == "READ"
                 for entity_type in (candidate_capability.entity_lookup_params or {})
             }
+            # Build typed evidence once and use the same current-turn + saved
+            # rows for both parent-context inheritance and target verification.
+            # This avoids dropping context returned by a READ tool earlier in
+            # the same planner turn (for example event_id -> calendar_id).
+            from package.app.agent.grounding import ledger_rows as _typed_ledger_rows
+            typed_rows = _typed_ledger_rows(state.get("memory") or {})
+            try:
+                from package.app.agent.grounding import envelope_rows as _typed_envelope_rows
+                typed_rows.extend(_typed_envelope_rows(
+                    state.get("envelopes") or [], capability_catalog,
+                ))
+            except Exception as exc:
+                logger.debug(
+                    "typed_current_turn_evidence_unavailable provider=%s tool=%s error_type=%s",
+                    plugin, tool_name, type(exc).__name__,
+                )
             if context_map:
-                from package.app.agent.grounding import ledger_rows as _ledger_rows
-                historical_rows = _ledger_rows(state.get("memory") or {})
                 for entity_param, context_fields in context_map.items():
                     entity_value = str(args.get(entity_param) or "")
                     if not entity_value:
                         continue
-                    for row in reversed(historical_rows):
+                    aliases = set((capability.entity_id_fields or {}).get(entity_param, ()))
+                    entity_type = str(entity_params.get(entity_param) or "")
+                    for row in reversed(typed_rows):
                         if str(row.get("_source_plugin") or "") != plugin:
                             continue
-                        aliases = set((capability.entity_id_fields or {}).get(entity_param, ()))
+                        if str(row.get("_source_category") or "").upper() != "READ":
+                            continue
+                        if entity_type and entity_type not in {
+                            str(value) for value in row.get("_source_entity_types") or []
+                        }:
+                            continue
                         if not any(str(row.get(alias) or "") == entity_value for alias in aliases):
                             continue
+                        inherited_fields: list[str] = []
                         for target_param, source_field in context_fields.items():
                             if args.get(target_param) in (None, "", "primary") and row.get(source_field) not in (None, ""):
                                 args[target_param] = str(row[source_field])
+                                inherited_fields.append(str(target_param))
+                        if inherited_fields:
+                            logger.info(
+                                "entity_context_inherited provider=%s resource_type=%s fields=%s current_turn=%s",
+                                plugin, entity_type or "declared", ",".join(sorted(inherited_fields)),
+                                bool(row.get("_source_current_turn")),
+                            )
                         break
-            from package.app.agent.grounding import ledger_rows as _typed_ledger_rows
-            typed_rows = _typed_ledger_rows(state.get("memory") or {})
-            # Current-turn envelopes are included when present, but never infer a
-            # provider ID from a display label or another integration's row.
-            try:
-                from package.app.agent.grounding import envelope_rows as _typed_envelope_rows
-                typed_rows.extend(_typed_envelope_rows(
-                    state.get("envelopes") or [], CapabilityCatalog.from_registry(plugin_registry),
-                ))
-            except Exception:
-                pass
             unresolved = {}
+            provider_id_fallback_patterns: dict[str, str] = {}
             for key, entity_type in entity_params.items():
                 value = args.get(key)
                 aliases = set((capability.entity_id_fields or {}).get(key, ()))
@@ -307,17 +327,32 @@ async def execute_plugin_tool(
                 provider_id_pattern = str(
                     parameter_schema.get("x-provider-id-pattern") or ""
                 ) if isinstance(parameter_schema, dict) else ""
-                if (
-                    entity_requires_lookup(
-                        value,
-                        lookup_available=entity_type in lookup_entity_types,
-                        provider_id_pattern=provider_id_pattern,
-                        allow_user_supplied_identifier=allow_user_id,
-                        typed_evidence=has_typed_evidence,
-                    )
-                    or ungrounded_values(value, user_text + "\n" + evidence_text)
-                ):
+                # Provider ID grammars can overlap with human-readable resource
+                # names. This schema flag opts a parameter into lookup-first
+                # handling whenever no typed provider result already identifies
+                # the value. If lookup finds no candidate, a string matching the
+                # declared ID pattern may still proceed to the provider READ
+                # preflight, which verifies the exact target before staging.
+                prefer_lookup_before_id = bool(
+                    isinstance(parameter_schema, dict)
+                    and parameter_schema.get("x-prefer-lookup-before-provider-id") is True
+                )
+                lookup_before_id = bool(
+                    prefer_lookup_before_id
+                    and not has_typed_evidence
+                    and value not in (None, "", [])
+                )
+                needs_lookup = lookup_before_id or entity_requires_lookup(
+                    value,
+                    lookup_available=entity_type in lookup_entity_types,
+                    provider_id_pattern=provider_id_pattern,
+                    allow_user_supplied_identifier=allow_user_id,
+                    typed_evidence=has_typed_evidence,
+                )
+                if needs_lookup or ungrounded_values(value, user_text + "\n" + evidence_text):
                     unresolved[key] = entity_type
+                    if lookup_before_id and allow_user_id and provider_id_pattern:
+                        provider_id_fallback_patterns[key] = provider_id_pattern
             if unresolved:
                 resolution_context = EntityResolutionContext(
                     tenant_id=tenant_id, user_id=user_id, provider=plugin,
@@ -326,6 +361,7 @@ async def execute_plugin_tool(
                 resolution = await resolve_entity_arguments(
                     args, unresolved, resolution_context,
                     entity_context_params=context_map,
+                    allow_unresolved_provider_id_patterns=provider_id_fallback_patterns,
                 )
                 if resolution.error:
                     return _err(resolution.error)

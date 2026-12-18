@@ -78,34 +78,95 @@ def normalize_time_bound(value: str, label: str, tz_name: str, *, end_of_day: bo
     return parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def normalize_event_times(body: dict, timezone_name: str) -> dict:
-    """Attach the user's zone to naive timed events; never silently assign UTC."""
-    try:
-        zone = ZoneInfo(timezone_name)
-    except (ZoneInfoNotFoundError, ValueError, TypeError) as exc:
-        raise ValueError("A valid IANA user timezone is required for calendar event creation") from exc
+def _localize_calendar_wall_time(value: datetime, zone: ZoneInfo, field: str) -> datetime:
+    """Resolve a naive local wall time without silently guessing across DST changes."""
+    candidates: list[datetime] = []
+    for fold in (0, 1):
+        candidate = value.replace(tzinfo=zone, fold=fold)
+        round_trip = candidate.astimezone(timezone.utc).astimezone(zone).replace(tzinfo=None)
+        if round_trip == value:
+            candidates.append(candidate)
+    if not candidates:
+        raise ValueError(
+            f"Calendar {field}.dateTime falls in a daylight-saving time gap for {zone.key}. "
+            "Choose a valid local time or provide an explicit UTC offset."
+        )
+    if len(candidates) == 2 and candidates[0].utcoffset() != candidates[1].utcoffset():
+        raise ValueError(
+            f"Calendar {field}.dateTime is ambiguous in {zone.key} because clocks change. "
+            "Provide an explicit UTC offset to identify the intended time."
+        )
+    return candidates[0]
+
+
+def normalize_event_times(body: dict, timezone_name: str = "", *, require_both: bool = True) -> dict:
+    """Normalize Google Calendar event dates using RFC3339 offsets and IANA zones.
+
+    All-day ``date`` values remain date-only. Timed values that already carry an
+    offset are preserved. Naive timed values must identify an IANA zone either in
+    the event value or in ``timezone_name``; DST gaps/overlaps are rejected rather
+    than silently scheduling at a different instant.
+    """
+    if not isinstance(body, dict):
+        raise ValueError("Calendar event must be a JSON object")
     normalized = dict(body)
+    parsed_times: dict[str, datetime] = {}
+    value_kinds: set[str] = set()
     for field in ("start", "end"):
         value = normalized.get(field)
-        if not isinstance(value, dict):
+        if value is None and not require_both:
             continue
+        if not isinstance(value, dict):
+            raise ValueError(f"Calendar event requires a valid {field} value")
         item = dict(value)
-        raw = item.get("dateTime")
-        if raw:
+        raw_datetime = item.get("dateTime")
+        raw_date = item.get("date")
+        if raw_datetime and raw_date:
+            raise ValueError(f"Calendar {field} must contain either dateTime or date, not both")
+        if raw_date:
+            from datetime import date as _date
             try:
-                parsed = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+                _date.fromisoformat(str(raw_date))
+            except ValueError as exc:
+                raise ValueError(f"Calendar {field}.date must be YYYY-MM-DD") from exc
+            value_kinds.add("date")
+        elif raw_datetime:
+            try:
+                parsed = datetime.fromisoformat(str(raw_datetime).strip().replace("Z", "+00:00"))
             except ValueError as exc:
                 raise ValueError(f"Calendar {field}.dateTime must be an ISO datetime") from exc
-            if parsed.tzinfo is None:
-                # Preserve local wall-clock time; Google receives the exact IANA zone.
-                item["dateTime"] = parsed.isoformat()
+            event_zone_name = str(item.get("timeZone") or timezone_name or "").strip()
+            if parsed.tzinfo is None or parsed.utcoffset() is None:
+                if not event_zone_name:
+                    raise ValueError(
+                        f"Calendar {field}.dateTime has no timezone. Provide the user's IANA timezone "
+                        "or an explicit UTC offset."
+                    )
+                try:
+                    zone = ZoneInfo(event_zone_name)
+                except (ZoneInfoNotFoundError, ValueError, TypeError) as exc:
+                    raise ValueError(f"Unknown IANA timezone '{event_zone_name}' for Calendar {field}") from exc
+                parsed = _localize_calendar_wall_time(parsed, zone, field)
                 item["timeZone"] = zone.key
-            else:
-                item["dateTime"] = parsed.isoformat()
-                item.setdefault("timeZone", zone.key)
+            elif event_zone_name:
+                try:
+                    item["timeZone"] = ZoneInfo(event_zone_name).key
+                except (ZoneInfoNotFoundError, ValueError, TypeError) as exc:
+                    raise ValueError(f"Unknown IANA timezone '{event_zone_name}' for Calendar {field}") from exc
+            item["dateTime"] = parsed.isoformat()
+            parsed_times[field] = parsed
+            value_kinds.add("dateTime")
+        else:
+            raise ValueError(f"Calendar {field} must contain a date or dateTime")
         normalized[field] = item
-    if "start" not in normalized or "end" not in normalized:
+
+    if require_both and ("start" not in normalized or "end" not in normalized):
         raise ValueError("Calendar event requires start and end values")
+    if len(value_kinds) > 1:
+        raise ValueError("Calendar event start and end must both be all-day dates or timed datetimes")
+    if parsed_times.get("start") and parsed_times.get("end"):
+        if parsed_times["end"].astimezone(timezone.utc) <= parsed_times["start"].astimezone(timezone.utc):
+            raise ValueError("Calendar event end must be later than its start")
     return normalized
 
 
@@ -250,19 +311,10 @@ async def patch_event(
     if not calendar or len(calendar) > 1024 or any(ord(ch) < 32 for ch in calendar):
         raise ValueError("Invalid Google Calendar calendar_id")
     patch = dict(body)
-    if any(isinstance(patch.get(f), dict) and patch[f].get("dateTime") for f in ("start", "end")):
-        zone = ZoneInfo(timezone_name) if timezone_name else None
-        for field in ("start", "end"):
-            value = patch.get(field)
-            if isinstance(value, dict) and value.get("dateTime"):
-                item = dict(value)
-                parsed = datetime.fromisoformat(str(item["dateTime"]).replace("Z", "+00:00"))
-                if parsed.tzinfo is None:
-                    if zone is None:
-                        raise ValueError(f"Calendar {field}.dateTime needs a timezone")
-                    item["timeZone"] = zone.key
-                item["dateTime"] = parsed.isoformat()
-                patch[field] = item
+    if any(isinstance(patch.get(f), dict) and (patch[f].get("dateTime") or patch[f].get("date")) for f in ("start", "end")):
+        time_fields = {field: patch[field] for field in ("start", "end") if field in patch}
+        normalized_times = normalize_event_times(time_fields, timezone_name, require_both=False)
+        patch.update(normalized_times)
     if not patch:
         raise ValueError("No event fields to update")
     async with pooled_request_client(GOOGLE_CAL_CLIENT, timeout=10.0) as client:

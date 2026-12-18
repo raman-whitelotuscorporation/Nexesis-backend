@@ -115,7 +115,9 @@ class GoogleCalPlugin(BasePlugin):
                 description="Retrieve one Google Calendar event by its event ID. Provide calendar_id when it is not on the primary calendar.",
                 category=ToolCategory.READ,
                 params={
-                    "event_id": {"type": "string", "description": "Google Calendar event ID or event title from earlier Calendar results; the runtime resolves titles through the registered Calendar READ lookup and refreshes before mutation", "x-allow-user-supplied-identifier": True, "x-provider-id-pattern": r"[0-9a-v]{5,1024}"},
+                    "event_id": {"type": "string", "description": "Google Calendar event ID or event title from earlier Calendar results; the runtime resolves titles through the registered Calendar READ lookup and refreshes before mutation", "x-allow-user-supplied-identifier": True,
+                                    "x-provider-id-pattern": r"[0-9a-v]{5,1024}",
+                                    "x-prefer-lookup-before-provider-id": True},
                     "calendar_id": {"type": "string", "default": "primary", "x-identifier": False,
                                     "description": "Calendar ID carried by the event result; defaults to the primary calendar"},
                     "timezone": {"type": "string", "format": "timezone", "description": "IANA timezone used to display event times"},
@@ -147,10 +149,16 @@ class GoogleCalPlugin(BasePlugin):
                 operation_resource="calendar_event"),
             ToolDefinition(
                 name="update_event",
-                description="Change fields of an existing Google Calendar event. Only the fields provided are changed.",
+                description=(
+                    "Change fields of an existing Google Calendar event. Only the fields provided are changed. "
+                    "Use this for follow-up changes to an existing event, including adding or removing attendees; "
+                    "do not create a second event to modify an existing one."
+                ),
                 category=ToolCategory.WRITE,
                 params={
-                    "event_id":    {"type": "string", "description": "Google Calendar event ID or event title from earlier Calendar results; the runtime resolves titles through the registered Calendar READ lookup and refreshes before mutation", "x-allow-user-supplied-identifier": True, "x-provider-id-pattern": r"[0-9a-v]{5,1024}"},
+                    "event_id":    {"type": "string", "description": "Google Calendar event ID or event title from earlier Calendar results; the runtime resolves titles through the registered Calendar READ lookup and refreshes before mutation", "x-allow-user-supplied-identifier": True,
+                                    "x-provider-id-pattern": r"[0-9a-v]{5,1024}",
+                                    "x-prefer-lookup-before-provider-id": True},
                     "calendar_id": {"type": "string", "default": "primary", "x-identifier": False,
                                     "description": "Calendar ID carried by the event result; defaults to the primary calendar"},
                     "summary":     {"type": "string", "description": "New event title"},
@@ -158,7 +166,7 @@ class GoogleCalPlugin(BasePlugin):
                     "end":         {"type": "string", "description": "New end datetime ISO or date string"},
                     "description": {"type": "string", "description": "New event description"},
                     "location":    {"type": "string", "description": "New event location"},
-                    "attendees":   {"type": "array",  "description": "Complete new list of attendee email addresses"},
+                    "attendees":   {"type": "array",  "description": "Complete resulting attendee email list. When adding or removing attendees, preserve existing attendees that should remain and include the requested changes."},
                     "timezone":    {"type": "string", "format": "timezone", "description": "IANA timezone from the user's profile; used for timezone-naive start/end values"},
                 },
                 required_params=["event_id"],
@@ -183,7 +191,9 @@ class GoogleCalPlugin(BasePlugin):
                 ),
                 category=ToolCategory.DESTRUCTIVE,
                 params={
-                    "event_id": {"type": "string", "description": "Google Calendar event ID or event title from earlier Calendar results; the runtime resolves titles through the registered Calendar READ lookup and refreshes before mutation", "x-allow-user-supplied-identifier": True, "x-provider-id-pattern": r"[0-9a-v]{5,1024}"},
+                    "event_id": {"type": "string", "description": "Google Calendar event ID or event title from earlier Calendar results; the runtime resolves titles through the registered Calendar READ lookup and refreshes before mutation", "x-allow-user-supplied-identifier": True,
+                                    "x-provider-id-pattern": r"[0-9a-v]{5,1024}",
+                                    "x-prefer-lookup-before-provider-id": True},
                     "calendar_id": {"type": "string", "default": "primary", "x-identifier": False,
                                     "description": "Calendar containing the event; use the calendar_id from its saved/read result"},
                 },
@@ -373,7 +383,10 @@ class GoogleCalPlugin(BasePlugin):
                             except (ZoneInfoNotFoundError, ValueError) as exc:
                                 raise ValueError("A valid IANA timezone is required for this event.") from exc
                             return {"dateTime": parsed.isoformat(), "timeZone": timezone_name}
-                        return {"dateTime": parsed.isoformat(), "timeZone": timezone_name or str(parsed.tzinfo)}
+                        timed_value = {"dateTime": parsed.isoformat()}
+                        if timezone_name:
+                            timed_value["timeZone"] = timezone_name
+                        return timed_value
 
                     try:
                         body: dict = {
@@ -399,7 +412,7 @@ class GoogleCalPlugin(BasePlugin):
                     if r.status_code == 401:
                         return _unauth(r)
                     if r.status_code not in (200, 201):
-                        return ToolResult.from_http_status(r.status_code, f"Failed to create event: {r.status_code}")
+                        return self._calendar_http_failure(r, "Google Calendar event creation")
                     ev = r.json()
                     return ToolResult.success(f"Event created: {ev.get('summary')} (ID: {ev.get('id')}) ✓", data=ev)
 
@@ -474,7 +487,19 @@ class GoogleCalPlugin(BasePlugin):
     def _calendar_http_failure(response, what: str) -> ToolResult:
         code = int(response.status_code)
         if code == 400:
-            message = f"{what} request is invalid. Check the calendar ID, event ID, and search filters."
+            detail = ""
+            try:
+                payload = response.json()
+                if isinstance(payload, dict):
+                    detail = str(payload.get("detail") or "")
+            except (ValueError, TypeError):
+                detail = ""
+            detail = " ".join(detail.split())[:280]
+            message = (
+                f"{what} was rejected: {detail}"
+                if detail else
+                f"{what} request was invalid. Check required event fields and date/time values."
+            )
         elif code == 403:
             message = "Google Calendar permission is insufficient. Reconnect Google Calendar and grant calendar-read access."
             return ToolResult.from_http_status(code, message, capability_message=message)

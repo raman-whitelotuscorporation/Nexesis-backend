@@ -53,7 +53,17 @@ class HistoryGetHandler(BaseHandler):
             if not session.user_id or session.user_id != request["user_id"]:
                 return ServiceResponse(403, "Forbidden")
 
-            messages = db.execute(
+            raw_limit = request.get("limit")
+            try:
+                limit = max(1, min(500, int(raw_limit))) if raw_limit else None
+            except (TypeError, ValueError):
+                limit = None
+            try:
+                before_id = int(request["before_id"]) if request.get("before_id") else None
+            except (TypeError, ValueError):
+                before_id = None
+
+            query = (
                 select(ChatMessage)
                 .join(ChatSession, ChatSession.session_id == ChatMessage.session_id)
                 .where(
@@ -61,8 +71,17 @@ class HistoryGetHandler(BaseHandler):
                     ChatSession.tenant_id == (request.get("tenant_id") or "default"),
                     ChatSession.user_id == request["user_id"],
                 )
-                .order_by(ChatMessage.created_at, ChatMessage.id)
-            ).scalars().all()
+            )
+            has_more = None
+            if limit is None:
+                # Backward compatible: no limit => the whole conversation, oldest first.
+                messages = db.execute(query.order_by(ChatMessage.created_at, ChatMessage.id)).scalars().all()
+            else:
+                if before_id:
+                    query = query.where(ChatMessage.id < before_id)
+                page = db.execute(query.order_by(ChatMessage.id.desc()).limit(limit + 1)).scalars().all()
+                has_more = len(page) > limit
+                messages = list(reversed(page[:limit]))
 
             normalized: list[dict] = []
             for message in messages:
@@ -75,9 +94,11 @@ class HistoryGetHandler(BaseHandler):
                     "content": decoded.get("content", ""),
                     "data": decoded.get("data", {}),
                     "created_at": message.created_at.isoformat() if message.created_at else None,
+                    "id": message.id,
                 })
 
-            return ServiceResponse(200, {
-                "session_id": request["session_id"],
-                "messages": normalized,
-            })
+            payload: dict = {"session_id": request["session_id"], "messages": normalized}
+            if has_more is not None:
+                payload["has_more"] = has_more
+                payload["next_before_id"] = messages[0].id if messages else None
+            return ServiceResponse(200, payload)

@@ -140,6 +140,7 @@ async def resolve_entity_arguments(
     *,
     resolver: "EntityResolverRegistry | None" = None,
     entity_context_params: dict[str, dict[str, str]] | None = None,
+    allow_unresolved_provider_id_patterns: dict[str, str] | None = None,
 ) -> EntityArgumentResolution:
     """Resolve every declared entity-typed argument before tool dispatch.
 
@@ -187,6 +188,27 @@ async def resolve_entity_arguments(
                     "Please confirm before I continue. You do not need to supply an internal provider ID. Nothing was executed.",
                 )
             if isinstance(result, NotFound):
+                # Some providers accept both human-readable names and opaque IDs
+                # in the same parameter. A permissive provider-ID regex can
+                # accidentally match a title (e.g. a Calendar event named
+                # "testing12"). When the schema requests lookup-first behavior,
+                # try the registered READ lookup first. If it finds no candidate,
+                # preserve a string matching the declared provider-ID pattern and
+                # let the caller's provider READ/preflight verify the exact ID.
+                # This never treats an ambiguous or fuzzy-suggested result as an ID.
+                fallback_pattern = (allow_unresolved_provider_id_patterns or {}).get(param, "")
+                if fallback_pattern:
+                    try:
+                        provider_id_match = bool(re.fullmatch(fallback_pattern, str(value).strip()))
+                    except re.error:
+                        provider_id_match = False
+                    if provider_id_match:
+                        resolved_values.append(str(value).strip())
+                        logger.info(
+                            "entity_lookup_not_found_provider_id_fallback provider=%s entity_type=%s",
+                            context.provider, entity_type,
+                        )
+                        continue
                 return EntityArgumentResolution(
                     dict(arguments), {},
                     f"I couldn't safely resolve '{value}' as a {entity_type.replace('_', ' ')} "
@@ -218,7 +240,8 @@ async def resolve_entity_arguments(
                 "score": result.score,
             })
         resolved_args[param] = resolved_values if isinstance(original_value, list) else resolved_values[0]
-        resolved_entities[param] = metadata_values[0] if len(metadata_values) == 1 else {"items": metadata_values}
+        if metadata_values:
+            resolved_entities[param] = metadata_values[0] if len(metadata_values) == 1 else {"items": metadata_values}
     return EntityArgumentResolution(resolved_args, resolved_entities)
 
 

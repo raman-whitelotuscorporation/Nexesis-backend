@@ -228,7 +228,19 @@ class CapabilityCatalog:
                             re.compile(provider_id_pattern)
                         except re.error as exc:
                             raise ValueError(f"Invalid x-provider-id-pattern for {plugin.name}.{definition.name}.{name}") from exc
-                    if spec.get("x-sensitive") is True or spec.get("x-identifier") is True or entity_type:
+                    # Explicit schema metadata wins over conventional naming.
+                    # In particular, parent/context identifiers (for example a
+                    # calendar_id paired with an event_id) may intentionally be
+                    # marked x-identifier:false so they are not treated as the
+                    # protected mutation target. x-sensitive remains independent
+                    # and always takes precedence.
+                    if (
+                        spec.get("x-sensitive") is True
+                        or (
+                            spec.get("x-identifier") is not False
+                            and (spec.get("x-identifier") is True or entity_type)
+                        )
+                    ):
                         sensitive_params.add(name)
                     if spec.get("x-reviewable-result") is True:
                         reviewable_result_params.add(name)
@@ -261,8 +273,14 @@ class CapabilityCatalog:
                 # Conventional identifier-shaped fields are retained and grounded
                 # generically, but resource type/provenance still comes from the
                 # parameter declaration and provider result—not from a tool-name map.
-                for name in params:
-                    if name.endswith(("_id", "_ids", "_key")):
+                for name, spec in params.items():
+                    schema = spec if isinstance(spec, dict) else {}
+                    if (
+                        name.endswith(("_id", "_ids", "_key"))
+                        and schema.get("x-identifier") is not False
+                        and schema.get("x-pagination-token") is not True
+                        and schema.get("x-pagination-state") is not True
+                    ):
                         sensitive_params.add(name)
 
                 # Pagination is opt-in metadata on the registered capability.

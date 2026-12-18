@@ -13,4 +13,4 @@ async def health():
 
 @base_router.get("/")
 async def root():
-    return {"msg": "Whitelotus AI Gateway", "status": "OK"}
+    return {"msg": "Nexesis Gateway", "status": "OK"}

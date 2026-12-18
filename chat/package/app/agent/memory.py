@@ -185,12 +185,45 @@ def _merge_memory_snapshots(latest: dict[str, Any], candidate: dict[str, Any]) -
     latest = dict(latest or {})
     candidate = dict(candidate or {})
     candidate_is_newer = _snapshot_timestamp(candidate) >= _snapshot_timestamp(latest)
+    try:
+        latest_turn_id = int(latest.get("turn_id") or 0)
+    except (TypeError, ValueError):
+        latest_turn_id = 0
+    try:
+        candidate_turn_id = int(candidate.get("turn_id") or 0)
+    except (TypeError, ValueError):
+        candidate_turn_id = 0
+    latest_turn_key = str(latest.get("turn_key") or "")
+    candidate_turn_key = str(candidate.get("turn_key") or "")
+    latest_ledger = [dict(item) for item in latest.get("call_ledger") or [] if isinstance(item, dict)]
+    candidate_ledger = [dict(item) for item in candidate.get("call_ledger") or [] if isinstance(item, dict)]
+    if (
+        candidate_turn_key and latest_turn_key and candidate_turn_key != latest_turn_key
+        and candidate_turn_id <= latest_turn_id
+    ):
+        replacement_turn_id = latest_turn_id + 1
+        for entry in latest_ledger:
+            if str(entry.get("turn_key") or "") == candidate_turn_key:
+                entry["turn_id"] = replacement_turn_id
+        for entry in candidate_ledger:
+            if str(entry.get("turn_key") or "") == candidate_turn_key:
+                entry["turn_id"] = replacement_turn_id
+        candidate["turn_id"] = replacement_turn_id
+        pending = candidate.get("pending")
+        try:
+            pending_turn_id = int(pending.get("created_turn") or 0) if isinstance(pending, dict) else 0
+        except (TypeError, ValueError):
+            pending_turn_id = 0
+        if isinstance(pending, dict) and pending_turn_id == candidate_turn_id:
+            pending = dict(pending)
+            pending["created_turn"] = replacement_turn_id
+            candidate["pending"] = pending
+        candidate_turn_id = replacement_turn_id
+
     merged = dict(latest)
     if candidate_is_newer:
         merged.update(candidate)
 
-    latest_ledger = [dict(item) for item in latest.get("call_ledger") or [] if isinstance(item, dict)]
-    candidate_ledger = [dict(item) for item in candidate.get("call_ledger") or [] if isinstance(item, dict)]
     ledger: list[dict[str, Any]] = list(latest_ledger)
     positions = {str(item.get("call_id") or ""): index for index, item in enumerate(ledger) if item.get("call_id")}
     for item in candidate_ledger:
@@ -229,7 +262,25 @@ def _merge_memory_snapshots(latest: dict[str, Any], candidate: dict[str, Any]) -
             int(existing.get("pages_fetched") or 0), int(item.get("pages_fetched") or 0),
         )
         ledger[index] = combined
-    merged["call_ledger"] = ledger[-_LEDGER_MAX_ENTRIES:]
+    ledger = ledger[-_LEDGER_MAX_ENTRIES:]
+    for entry in ledger:
+        if "page_items" in entry and (entry.get("page_items") or not entry.get("all_page_items")):
+            entry.pop("all_page_items", None)
+    merged["call_ledger"] = ledger
+
+    # Per-turn workflow outcomes are append-oriented just like the call ledger.
+    # Merge them independently so concurrent turns cannot erase each other's
+    # result classification. Keep only a small recent window for Redis/JSON size.
+    outcome_rows: dict[str, Any] = {}
+    for source in (latest.get("workflow_outcomes"), candidate.get("workflow_outcomes")):
+        if isinstance(source, dict):
+            for key, value in source.items():
+                if key and isinstance(value, dict):
+                    outcome_rows[str(key)[:64]] = dict(value)
+    if len(outcome_rows) > 20:
+        outcome_rows = dict(list(outcome_rows.items())[-20:])
+    if outcome_rows:
+        merged["workflow_outcomes"] = outcome_rows
 
     # Preserve per-source entries from concurrent calls; the newest snapshot wins
     # only for a key it actually updated.
@@ -242,7 +293,7 @@ def _merge_memory_snapshots(latest: dict[str, Any], candidate: dict[str, Any]) -
     if source_merged:
         merged["per_source_last"] = source_merged
 
-    merged["turn_id"] = max(int(latest.get("turn_id") or 0), int(candidate.get("turn_id") or 0))
+    merged["turn_id"] = max(latest_turn_id, candidate_turn_id)
     if not candidate_is_newer and latest.get("pending") is not None:
         merged["pending"] = latest["pending"]
     timestamps = [_snapshot_timestamp(latest), _snapshot_timestamp(candidate)]
@@ -342,6 +393,44 @@ def _ledger_page_item(item: Any, position: int) -> dict:
     return bounded
 
 
+def _ledger_items(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    return entry.get("page_items") or entry.get("all_page_items") or []
+
+
+def _compact_item_references(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    references: list[dict[str, Any]] = []
+    for index, item in enumerate(items or []):
+        if not isinstance(item, dict):
+            continue
+        try:
+            position = int(item.get("pos") or index + 1)
+        except (TypeError, ValueError):
+            position = index + 1
+        item_id = pagination_item_key(item)
+        if len(item_id) > 120:  # id-less item: key is the whole JSON; keep only the position
+            item_id = f"pos:{position}"
+        references.append({"pos": position, "id": item_id})
+    return references
+
+
+def _find_ledger_entry(
+    ledger: list[dict[str, Any]], *, call_id: str = "",
+    plugin: str = "", operation: str = "",
+) -> dict[str, Any] | None:
+    for entry in reversed(ledger):
+        if not isinstance(entry, dict):
+            continue
+        if call_id:
+            if str(entry.get("call_id") or "") == call_id:
+                return entry
+            continue
+        if plugin and str(entry.get("plugin") or "") == plugin and (
+            not operation or str(entry.get("operation") or "") == operation
+        ):
+            return entry
+    return None
+
+
 async def save_memory(session_id: str, state: dict) -> None:
     """Save agent memory for a session with versioned CAS (legacy compatibility)."""
     if not session_id:
@@ -390,6 +479,7 @@ async def save_memory(session_id: str, state: dict) -> None:
                 "tasks": list((state.get("plan") or {}).get("tasks") or [])[:6],
             }
         turn_started_at = float(state.get("turn_started_at") or time.time())
+        turn_key = str(state.get("trace_id") or uuid.uuid4().hex)[:64]
         memory_data = {
             "active_document_ids": list(dict.fromkeys(active_ids)),
             "active_sources": list(state.get("sources") or []),
@@ -399,10 +489,55 @@ async def save_memory(session_id: str, state: dict) -> None:
             "last_entities": dict(state.get("entities") or {}),
             "pending_selection": pending_selection,
             "turn_started_at": turn_started_at,
+            "turn_key": turn_key,
             "updated_at": datetime.fromtimestamp(turn_started_at, timezone.utc).isoformat(),
         }
 
         envelopes = state.get("envelopes") or []
+
+        # Record the actual outcome for this turn. A turn with one successful
+        # capability and one failed/partial capability is not a full success.
+        statuses = [
+            str(env.get("status") or "unknown").strip().lower()
+            for env in envelopes if isinstance(env, dict)
+        ]
+        successful_statuses = {"success", "ok", "empty"}
+        failed_statuses = {"error", "failed", "timeout", "rate_limited", "not_connected", "capability_not_available", "rejected"}
+        uncertain_statuses = {"unknown", "in_progress", "awaiting_confirmation", "confirmation_required"}
+        has_success = any(status in successful_statuses or status == "partial" for status in statuses)
+        has_failure = any(status in failed_statuses for status in statuses)
+        has_partial = "partial" in statuses
+        has_uncertain = any(status in uncertain_statuses for status in statuses)
+        if not statuses or has_uncertain:
+            workflow_outcome = "unknown"
+        elif has_partial or (has_success and has_failure):
+            workflow_outcome = "partial"
+        elif has_failure:
+            workflow_outcome = "failed"
+        elif all(status in successful_statuses for status in statuses):
+            workflow_outcome = "success"
+        else:
+            workflow_outcome = "unknown"
+        outcome_capabilities: list[str] = []
+        for env in envelopes:
+            if not isinstance(env, dict):
+                continue
+            metadata = env.get("metadata") if isinstance(env.get("metadata"), dict) else {}
+            direct_id = str(env.get("tool_id") or metadata.get("tool_id") or "").strip()
+            plugin_name = str(env.get("plugin") or metadata.get("plugin") or "").strip()
+            tool_name = str(env.get("tool_name") or metadata.get("tool_name") or "").strip()
+            capability_id = direct_id or (f"{plugin_name}.{tool_name}" if plugin_name and tool_name else "")
+            if capability_id and capability_id not in outcome_capabilities:
+                outcome_capabilities.append(capability_id[:160])
+            if len(outcome_capabilities) >= 24:
+                break
+        previous_outcomes = dict((state.get("memory") or {}).get("workflow_outcomes") or {})
+        previous_outcomes[turn_key] = {
+            "outcome": workflow_outcome,
+            "capability_ids": outcome_capabilities,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        memory_data["workflow_outcomes"] = dict(list(previous_outcomes.items())[-20:])
 
         # ------------------------------------------------------------------ #
         # CALL LEDGER — written for every turn that produced successful/partial
@@ -445,7 +580,13 @@ async def save_memory(session_id: str, state: dict) -> None:
                 if prev.get(key) not in (None, "", []):
                     memory_data[key] = prev[key]
 
-        existing_ledger: list[dict] = list(prev.get("call_ledger") or [])
+        existing_ledger: list[dict] = [
+            dict(entry) for entry in prev.get("call_ledger") or []
+            if isinstance(entry, dict)
+        ]
+        for entry in existing_ledger:
+            if "page_items" in entry and (entry.get("page_items") or not entry.get("all_page_items")):
+                entry.pop("all_page_items", None)
         new_entries: list[dict] = []
 
         # ------------------------------------------------------------------ #
@@ -603,13 +744,11 @@ async def save_memory(session_id: str, state: dict) -> None:
                     # Do NOT store all_page_items as a separate duplicate copy.
                     # The ledger entry's page_items IS the bounded per-page record.
                     # For cross-page accumulation, the planner digest reads all entries.
-                    all_page_items = page_items  # same reference, no duplication
                 else:
                     # Non-list result (count, single object, text) — still addressable.
                     if data:
                         single = _ledger_page_item({k: v for k, v in data.items()}, prev_shown_so_far + 1)
                         page_items = [single]
-                        all_page_items = page_items
                         unique_ids = [pagination_item_key(data)]
                         unique_items = [data]
                         shown_so_far = prev_shown_so_far + 1
@@ -620,7 +759,6 @@ async def save_memory(session_id: str, state: dict) -> None:
                         shown_so_far = prev_shown_so_far
                         all_shown_ids = list(prev_shown_ids)
                         page_items = []
-                        all_page_items = []
                     page_items_omitted = 0
 
                 total_estimate = (
@@ -647,11 +785,12 @@ async def save_memory(session_id: str, state: dict) -> None:
                     "shown_item_ids": all_shown_ids,
                     "page_items": page_items,
                     "page_items_omitted": page_items_omitted,
-                    "all_page_items": all_page_items,  # item 9: all pages bounded
                     "operation": str(state.get("operation") or ""),
                     "sources": list(state.get("sources") or []),
                     "target": str(state.get("target") or "")[:300],
                     "turn_id": turn_id,
+                    "turn_key": turn_key,
+                    "result_status": str(env.get("status") or "unknown").lower(),
                     "updated_at": datetime.now(timezone.utc).isoformat(),
                     # Non-list result fields (C).
                     "is_list_result": is_list_result,
@@ -690,7 +829,7 @@ async def save_memory(session_id: str, state: dict) -> None:
                     "tool_id": tool_id_full,
                     "call_id": call_id,
                     "operation": str(state.get("operation") or ""),
-                    "items": page_items,
+                    "items": _compact_item_references(page_items),
                     "has_more": has_more,
                     **({"next_page_token": next_page_token} if next_page_token else {}),
                     **({"arguments": sanitized_args} if sanitized_args else {}),
@@ -779,11 +918,12 @@ async def save_memory(session_id: str, state: dict) -> None:
                 "has_more": False,  # doc continuation not supported
                 "shown_item_ids": doc_ids_for_ledger,
                 "page_items": doc_items,
-                "all_page_items": doc_items,
                 "operation": str(state.get("operation") or ""),
                 "sources": list(state.get("sources") or []),
                 "target": str(state.get("target") or "")[:300],
                 "turn_id": turn_id,
+                "turn_key": turn_key,
+                "result_status": "partial" if any(str(env.get("status") or "").lower() == "partial" for env in doc_envelopes) else "success",
                 "updated_at": datetime.now(timezone.utc).isoformat(),
                 "is_list_result": True,
                 "result_summary": {},
@@ -795,14 +935,15 @@ async def save_memory(session_id: str, state: dict) -> None:
                 "tool_id": "knowledge_base.document_operation",
                 "call_id": doc_call_id,
                 "operation": str(state.get("operation") or ""),
-                "items": doc_items,
+                "items": _compact_item_references(doc_items),
                 "has_more": False,
                 "doc_ids": doc_ids_for_ledger,
             }
             memory_data["last_result"] = {
                 "source": "knowledge_base",
+                "call_id": doc_call_id,
                 "operation": str(state.get("operation") or ""),
-                "items": doc_items,
+                "items": _compact_item_references(doc_items),
             }
 
         if new_entries:
@@ -823,12 +964,16 @@ async def save_memory(session_id: str, state: dict) -> None:
                 most_recent = plugin_new[-1]
                 memory_data["last_result"] = {
                     "source": most_recent["plugin"],
+                    "call_id": most_recent["call_id"],
                     "operation": most_recent["operation"],
-                    "items": most_recent["page_items"],
+                    "items": _compact_item_references(most_recent["page_items"]),
                     **({"next_page_token": most_recent["next_page_token"]} if most_recent["next_page_token"] else {}),
                     **({"arguments": most_recent["arguments"]} if most_recent["arguments"] else {}),
                 }
-                memory_data["last_plugin_entities"] = most_recent["page_items"]
+                memory_data["last_plugin_entities"] = {
+                    "call_id": most_recent["call_id"],
+                    "items": _compact_item_references(most_recent["page_items"]),
+                }
                 memory_data["last_plugin_source"] = most_recent["plugin"]
 
                 # Legacy pending_continuation (kept for backward compat).
@@ -850,7 +995,17 @@ async def save_memory(session_id: str, state: dict) -> None:
         if not new_entries and existing_ledger:
             memory_data["call_ledger"] = existing_ledger
 
-        # Per-source last_result dict (D).
+        # Per-source entries retain handles; the ledger owns the item payloads.
+        ledger_for_refs = memory_data.get("call_ledger") or existing_ledger
+        for source_entry in per_source_last.values():
+            if not isinstance(source_entry, dict):
+                continue
+            canonical_entry = _find_ledger_entry(
+                ledger_for_refs, call_id=str(source_entry.get("call_id") or ""),
+            )
+            canonical_items = _ledger_items(canonical_entry) if canonical_entry else []
+            if canonical_items:
+                source_entry["items"] = _compact_item_references(canonical_items)
         if per_source_last:
             memory_data["per_source_last"] = per_source_last
 
@@ -921,11 +1076,40 @@ async def save_memory(session_id: str, state: dict) -> None:
         # for terse confirmations, corrections or multilingual follow-ups; the
         # result ledger remains authoritative until replaced or expired.
         if "last_result" not in memory_data and prev.get("last_result"):
-            memory_data["last_result"] = prev["last_result"]
+            memory_data["last_result"] = dict(prev["last_result"]) if isinstance(prev["last_result"], dict) else prev["last_result"]
+        last_result = memory_data.get("last_result")
+        if isinstance(last_result, dict):
+            result_entry = _find_ledger_entry(
+                ledger_for_refs,
+                call_id=str(last_result.get("call_id") or ""),
+                plugin=str(last_result.get("source") or ""),
+                operation=str(last_result.get("operation") or ""),
+            )
+            canonical_items = _ledger_items(result_entry) if result_entry else []
+            if canonical_items:
+                last_result["call_id"] = str(result_entry.get("call_id") or "")
+                last_result["items"] = _compact_item_references(canonical_items)
         if not cancel_pending and "pending_continuation" not in memory_data and prev.get("pending_continuation"):
             memory_data["pending_continuation"] = prev["pending_continuation"]
         if "last_plugin_entities" not in memory_data and prev.get("last_plugin_entities"):
-            memory_data["last_plugin_entities"] = prev["last_plugin_entities"]
+            old_entities = prev["last_plugin_entities"]
+            plugin_entry = None
+            if isinstance(old_entities, dict):
+                plugin_entry = _find_ledger_entry(
+                    ledger_for_refs, call_id=str(old_entities.get("call_id") or ""),
+                )
+            if plugin_entry is None:
+                plugin_entry = _find_ledger_entry(
+                    ledger_for_refs, plugin=str(prev.get("last_plugin_source") or ""),
+                )
+            canonical_items = _ledger_items(plugin_entry) if plugin_entry else []
+            if canonical_items:
+                memory_data["last_plugin_entities"] = {
+                    "call_id": str(plugin_entry.get("call_id") or ""),
+                    "items": _compact_item_references(canonical_items),
+                }
+            else:
+                memory_data["last_plugin_entities"] = old_entities
         if "last_plugin_source" not in memory_data and prev.get("last_plugin_source"):
             memory_data["last_plugin_source"] = prev["last_plugin_source"]
         if "last_entities" in memory_data and not memory_data["last_entities"] and prev.get("last_entities"):

@@ -361,6 +361,12 @@ def build_tool_specs(
     for candidate in catalog.all():
         if str(candidate.category).upper() != "READ":
             continue
+        # In enforced routing, only mention lookup tools that are actually in
+        # this turn's permission-filtered shortlist. Advertising every lookup
+        # from the full registry defeats schema reduction even when those tools
+        # are not callable by the planner.
+        if allowed_tool_ids is not None and candidate.tool_id not in allowed_tool_ids:
+            continue
         for entity_type in (candidate.entity_lookup_params or {}):
             lookup_index.setdefault((candidate.plugin, entity_type), []).append(candidate.name)
     for capability in catalog.all():

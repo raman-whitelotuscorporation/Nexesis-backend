@@ -1,7 +1,7 @@
 <p align="center">
   <img src="frontend/public/logo.png" alt="WhiteLotusAI logo" width="104" />
 </p>
-
+ 
 <h1 align="center">WhiteLotusAI</h1>
 
 <p align="center">

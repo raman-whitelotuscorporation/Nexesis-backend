@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select, desc
 from sqlalchemy.orm import Session
 
-from sharedlib.db.models import ChatSession, ChatMessage
+from sharedlib.db.models import ChatSession, ChatMessage, MemoryProcessingJob
 from sharedlib.chat.messages import decode_message, encode_message
 from package.app.settings import settings
 from package.app.db import get_sync_session
@@ -63,6 +63,12 @@ def ensure_session_sync(
 def load_history_sync(
     session_id: str, db: Session, *, user_id: str = "", tenant_id: str = "default",
 ) -> list[dict]:
+    """Newest ``HISTORY_LOAD_MESSAGES`` messages, oldest first.
+
+    The context builder (agent/context_budget.py) decides how many of these fit
+    the token budget; the loader only bounds database work. Each entry carries its
+    message ``id`` so retrieval can exclude what the window already shows.
+    """
     if not session_id or not user_id:
         return []
     rows = db.execute(
@@ -73,8 +79,8 @@ def load_history_sync(
             ChatSession.tenant_id == (tenant_id or "default")[:64],
             ChatSession.user_id == user_id,
         )
-        .order_by(desc(ChatMessage.created_at))
-        .limit(settings.MAX_HISTORY_MESSAGES + settings.HISTORY_DIGEST_EXTRA_MESSAGES)
+        .order_by(desc(ChatMessage.id))
+        .limit(settings.HISTORY_LOAD_MESSAGES)
     ).scalars().all()
     history: list[dict] = []
     for message in reversed(rows):
@@ -85,6 +91,7 @@ def load_history_sync(
         # persisted for history rendering but must not leak transport markers
         # into the model context.
         history.append({
+            "id": message.id,
             "role": decoded["role"],
             "content": decoded.get("content", ""),
             "type": decoded.get("type", "text"),
@@ -102,10 +109,11 @@ def save_message_sync(
     data: dict | None = None,
     user_id: str = "",
     tenant_id: str = "default",
-) -> None:
+    post_turn_job: dict | None = None,
+) -> bool:
     if not session_id or not user_id:
         logger.warning("message_save_skipped: missing authenticated scope")
-        return
+        return False
     with get_sync_session() as db:
         session = db.execute(
             select(ChatSession).where(
@@ -116,15 +124,42 @@ def save_message_sync(
         ).scalars().first()
         if not session:
             logger.warning("message_save_skipped: session scope mismatch")
-            return
+            return False
         db.add(ChatMessage(
             session_id=session_id,
             role=role,
             content=encode_message(content, message_type=message_type, data=data),
         ))
+        # Persist the post-turn memory job in the SAME transaction as the
+        # assistant message. This removes the process-death gap between the
+        # response commit and a separate queue-enqueue call.
+        if role == "assistant" and isinstance(post_turn_job, dict):
+            turn_key = str(post_turn_job.get("turn_key") or "").strip()[:64]
+            if turn_key:
+                from sqlalchemy.dialects.postgresql import insert
+                now = datetime.now(timezone.utc)
+                payload = {
+                    "turn_key": turn_key,
+                    "turn_failed": bool(post_turn_job.get("turn_failed")),
+                    "turn_completed": bool(post_turn_job.get("turn_completed")),
+                    "user_message": str(post_turn_job.get("user_message") or "")[:200],
+                }
+                db.execute(insert(MemoryProcessingJob).values(
+                    session_id=session_id,
+                    tenant_id=(tenant_id or "default")[:64],
+                    user_id=user_id[:64],
+                    turn_key=turn_key,
+                    payload=payload,
+                    status="queued",
+                    attempts=0,
+                    available_at=now,
+                    created_at=now,
+                    updated_at=now,
+                ).on_conflict_do_nothing(constraint="uq_memory_processing_job_turn"))
         session.updated_at = datetime.now(timezone.utc)
         db.add(session)
         db.commit()
+    return True
 
 
 def save_user_message_sync(
@@ -155,8 +190,9 @@ def save_assistant_message_sync(
     data: dict | None = None,
     user_id: str = "",
     tenant_id: str = "default",
-) -> None:
-    save_message_sync(
+    post_turn_job: dict | None = None,
+) -> bool:
+    return save_message_sync(
         session_id,
         role="assistant",
         content=content,
@@ -164,4 +200,5 @@ def save_assistant_message_sync(
         data=data,
         user_id=user_id,
         tenant_id=tenant_id,
+        post_turn_job=post_turn_job,
     )

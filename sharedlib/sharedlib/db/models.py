@@ -1,14 +1,16 @@
 from datetime import datetime, timezone
 import enum
-from sqlalchemy import String, Integer, Text, DateTime, ForeignKey, Enum as SAEnum, BigInteger, Boolean, JSON, UniqueConstraint, Index, CheckConstraint, Float, text
+from sqlalchemy import String, Integer, Text, DateTime, ForeignKey, Enum as SAEnum, BigInteger, Boolean, JSON, UniqueConstraint, Index, CheckConstraint, Float, LargeBinary, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy import REAL
+from sqlalchemy.dialects.postgresql import ARRAY
 
 # Import enums from canonical location — keeps models.py as single source of truth
 from sharedlib.enum.document import DocumentStatus
 from sharedlib.enum.role import UserRole
 
 # Re-export so existing imports like `from sharedlib.db.models import DocumentStatus` still work
-__all__ = ["DocumentStatus", "UserRole", "Base", "User", "Organization", "OrganizationMembership", "OrganizationInvitation", "ChatSession", "ChatMessage", "Document", "ConversationSummary", "PendingActionRecord", "UserMemory", "UserMemorySetting"]
+__all__ = ["DocumentStatus", "UserRole", "Base", "User", "Organization", "OrganizationMembership", "OrganizationInvitation", "ChatSession", "ChatMessage", "Document", "DocumentFile", "DocumentUploadStaging", "ConversationSummary", "MemoryProcessingJob", "PendingActionRecord", "UserMemory", "UserMemorySetting"]
 
 
 class Base(DeclarativeBase):
@@ -166,6 +168,8 @@ class ChatMessage(Base):
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+    # Lineage for edit/regenerate branching (migration 0024); unused until that ships.
+    parent_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     session: Mapped["ChatSession"] = relationship("ChatSession", back_populates="messages")
 
@@ -207,6 +211,38 @@ class PendingActionRecord(Base):
     updated_at: Mapped[float] = mapped_column(Float, nullable=False)
 
 
+class DocumentFile(Base):
+    """Original uploaded binary for local PostgreSQL-backed document storage.
+
+    Kept separate from Document so normal RAG metadata/list queries never load
+    large BYTEA values. Production documents keep their original in S3 instead.
+    """
+    __tablename__ = "document_files"
+
+    doc_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("documents.doc_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    file_data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+
+class DocumentUploadStaging(Base):
+    """Short-lived PostgreSQL staging for a local upload awaiting RAG ingestion."""
+    __tablename__ = "document_upload_staging"
+
+    doc_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    file_data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+    )
+
+
 class ConversationSummary(Base):
     """Bounded, per-session rolling context and durable working-state snapshot."""
     __tablename__ = "conversation_summaries"
@@ -232,6 +268,37 @@ class ConversationSummary(Base):
     )
 
 
+class MemoryProcessingJob(Base):
+    """Durable, idempotent post-turn indexing and memory-consolidation job."""
+    __tablename__ = "memory_processing_jobs"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "user_id", "session_id", "turn_key", name="uq_memory_processing_job_turn"),
+        CheckConstraint("status IN ('queued', 'running', 'completed', 'failed')", name="ck_memory_processing_jobs_status"),
+        CheckConstraint("attempts >= 0", name="ck_memory_processing_jobs_attempts"),
+        Index("ix_memory_processing_jobs_session_id", "session_id"),
+        Index("ix_memory_processing_jobs_ready", "status", "available_at", "created_at"),
+        Index("ix_memory_processing_jobs_scope", "tenant_id", "user_id", "session_id"),
+        Index("ix_memory_processing_jobs_terminal", "status", "completed_at"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    session_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("chat_sessions.session_id", ondelete="CASCADE"), index=False, nullable=False
+    )
+    tenant_id: Mapped[str] = mapped_column(String(64), index=False, nullable=False)
+    user_id: Mapped[str] = mapped_column(String(64), index=False, nullable=False)
+    turn_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="queued", server_default="queued")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+
+
 class UserMemory(Base):
     """A user-controlled or automatically captured durable personal fact."""
     __tablename__ = "user_memories"
@@ -240,6 +307,18 @@ class UserMemory(Base):
         CheckConstraint("source IN ('auto', 'user')", name="ck_user_memories_source"),
         Index("ix_user_memories_scope_active", "tenant_id", "user_id", "is_active"),
         Index("ix_user_memories_scope_recent", "tenant_id", "user_id", "is_active", "last_used_at"),
+        Index(
+            "uq_user_memories_active_content_hash", "tenant_id", "user_id", "content_hash",
+            unique=True, postgresql_where=text("is_active IS TRUE AND content_hash IS NOT NULL"),
+        ),
+        Index(
+            "ix_user_memories_inactive_content_hash", "tenant_id", "user_id", "content_hash",
+            postgresql_where=text("is_active IS FALSE AND content_hash IS NOT NULL"),
+        ),
+        Index(
+            "uq_user_memories_active_idempotency", "tenant_id", "user_id", "idempotency_key",
+            unique=True, postgresql_where=text("is_active IS TRUE AND idempotency_key IS NOT NULL"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -258,6 +337,17 @@ class UserMemory(Base):
         onupdate=lambda: datetime.now(timezone.utc), nullable=False
     )
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    canonical_key: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    embedding: Mapped[list[float] | None] = mapped_column(ARRAY(REAL), nullable=True)
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    importance: Mapped[float | None] = mapped_column(Float, nullable=True)
+    valid_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    source_reference: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    importance_inputs: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
 
 
@@ -436,6 +526,7 @@ class Document(Base):
         nullable=False,
     )
     file_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    original_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
     mime_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
     file_size: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)

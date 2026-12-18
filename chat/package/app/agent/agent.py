@@ -315,40 +315,57 @@ def _source_events_from_envelopes(
             data_payload = env.get("data") or {}
             rows: list[dict] = []
             if isinstance(data_payload, dict):
-                rows = data_payload.get("rows") or []
-                # document_operation stores citations
-                for cit in (data_payload.get("citations") or []):
-                    if isinstance(cit, dict) and cit.get("doc_id"):
-                        rows.append(cit)
+                # Search tools return rows; catalogue/mention tools return items;
+                # document_operation returns citations; read_document_text returns
+                # one document_id + source pair. Preserve all these shapes so a
+                # successful document read never degrades to the generic "Document".
+                for collection_key in ("rows", "items", "documents", "results", "citations"):
+                    collection = data_payload.get(collection_key)
+                    if isinstance(collection, list):
+                        rows.extend(row for row in collection if isinstance(row, dict))
+                direct_doc_id = str(data_payload.get("document_id") or data_payload.get("doc_id") or "")
+                if direct_doc_id:
+                    rows.append({
+                        "doc_id": direct_doc_id,
+                        "source": (
+                            data_payload.get("original_filename")
+                            or data_payload.get("source")
+                            or data_payload.get("title")
+                        ),
+                    })
 
-            emitted_doc_ids: set[str] = set()
+            # Keep the best available display filename for metadata-only fallbacks.
+            doc_titles: dict[str, str] = {}
             for row in rows:
-                if not isinstance(row, dict):
-                    continue
-                doc_id = str(row.get("doc_id") or "")
-                title = str(row.get("source") or row.get("title") or doc_id or "Document")
+                doc_id = str(row.get("doc_id") or row.get("document_id") or "")
+                title = str(
+                    row.get("original_filename") or row.get("filename")
+                    or row.get("source") or row.get("title") or row.get("name") or ""
+                ).strip()
+                if doc_id and title:
+                    doc_titles[doc_id] = title
                 if not doc_id or doc_id in seen:
                     continue
                 seen.add(doc_id)
-                emitted_doc_ids.add(doc_id)
                 citation_id = _doc_id_to_label.get(doc_id) or doc_id
                 events.append({"type": "source_discovered", "data": {
                     "source_id":   doc_id,
                     "source_type": "document",
-                    "title":       title,
+                    "title":       title or "Document",
                     "connector":   "Knowledge Base",
                     "citation_id": citation_id,
                 }})
 
-            # Fallback: emit doc_ids from metadata when rows had no detail
+            # Fallback: emit doc_ids from metadata when rows had no detail.
             for doc_id in doc_ids:
+                doc_id = str(doc_id or "")
                 if doc_id and doc_id not in seen:
                     seen.add(doc_id)
                     citation_id = _doc_id_to_label.get(doc_id) or doc_id
                     events.append({"type": "source_discovered", "data": {
                         "source_id":   doc_id,
                         "source_type": "document",
-                        "title":       "Document",
+                        "title":       doc_titles.get(doc_id) or "Document",
                         "connector":   "Knowledge Base",
                         "citation_id": citation_id,
                     }})
@@ -493,6 +510,7 @@ async def stream_agent_response(
     timezone_name: str = "UTC",
     timezone_source: str = "unknown",
     timezone_confirmed: bool = False,
+    turn_key: str = "",
 ) -> AsyncGenerator[AgentStreamEvent, None]:
     """
     Run the LangGraph agent and stream response tokens.
@@ -508,10 +526,11 @@ async def stream_agent_response(
     for msg in history:
         role = msg.get("role", "")
         content = str(msg.get("content", "") or "")
+        extra = {"message_id": msg["id"]} if msg.get("id") is not None else {}
         if role == "user" and content:
-            lc_messages.append(HumanMessage(content=content))
+            lc_messages.append(HumanMessage(content=content, additional_kwargs=extra))
         elif role == "assistant" and content:
-            lc_messages.append(AIMessage(content=content))
+            lc_messages.append(AIMessage(content=content, additional_kwargs=extra))
 
     # UI action commands are intentionally not persisted as transport strings.
     # The human-readable label is retained in history while the current request
@@ -529,15 +548,78 @@ async def stream_agent_response(
     inflight_actions = await _load_inflight_actions(scoped_tenant_id, user_id, session_id)
 
     memory = await load_memory(session_id, scoped_tenant_id, user_id)
-    from package.app.agent.conversation_summary import load_conversation_summary_sync
-    rolling_summary = await asyncio.to_thread(
-        load_conversation_summary_sync, session_id, scoped_tenant_id, user_id,
+    from package.app.agent.conversation_summary import load_conversation_summary_state_sync
+    rolling_summary, summary_cursor = await asyncio.to_thread(
+        load_conversation_summary_state_sync, session_id, scoped_tenant_id, user_id,
     )
     from package.app.agent.user_memory import load_user_memory_context_sync
-    user_memory_context = await asyncio.to_thread(
-        load_user_memory_context_sync, scoped_tenant_id, user_id,
+    from package.app.agent.context_pack import assemble_context_pack, build_context_pack
+    current_text = next(
+        (str(message.content) for message in reversed(lc_messages) if isinstance(message, HumanMessage)),
+        "",
     )
+    memory_query = current_text[:500]
+    # Token-budgeted history + summary + semantic retrieval of older turns. Runs
+    # concurrently with user-memory retrieval below; retrieval is fail-open.
+    context_pack_task = asyncio.create_task(build_context_pack(
+        lc_messages, rolling_summary, tenant_id=scoped_tenant_id, user_id=user_id,
+        session_id=session_id, query=current_text[:1000],
+        history_truncated=len(history) >= int(settings.HISTORY_LOAD_MESSAGES),
+        summary_cursor=summary_cursor,
+    ), name="context-pack")
+    user_memory_text = ""
+    memory_retrieval_succeeded = False
+    retrieval_started = asyncio.get_running_loop().time()
+    retrieval_deadline = float(settings.MEMORY_RETRIEVAL_DEADLINE_SECONDS)
+    if settings.MEMORY_RETRIEVAL_ENABLED:
+        try:
+            from package.app.agent.memory_service import retrieve_memory_context
+            fallback_reserve = min(0.5, max(0.1, retrieval_deadline * 0.1))
+            memory_context = await asyncio.wait_for(
+                retrieve_memory_context(
+                    scoped_tenant_id,
+                    user_id,
+                    session_id,
+                    memory_query,
+                    token_budget=settings.MEMORY_CONTEXT_TOKEN_BUDGET,
+                    working_memory=memory,
+                ),
+                timeout=max(0.1, retrieval_deadline - fallback_reserve),
+            )
+            user_memory_text = str(memory_context.text or "")
+            memory_retrieval_succeeded = True
+        except Exception as exc:
+            logger.warning("memory_context_fallback error_type=%s", type(exc).__name__)
+    if not settings.MEMORY_RETRIEVAL_ENABLED:
+        user_memory_context = await asyncio.to_thread(
+            load_user_memory_context_sync, scoped_tenant_id, user_id, query=memory_query,
+        )
+        user_memory_text = str(user_memory_context.get("text") or "")
+    elif not memory_retrieval_succeeded:
+        remaining = retrieval_deadline - (asyncio.get_running_loop().time() - retrieval_started)
+        if remaining > 0:
+            try:
+                user_memory_context = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        load_user_memory_context_sync, scoped_tenant_id, user_id, query=memory_query,
+                    ),
+                    timeout=remaining,
+                )
+                user_memory_text = str(user_memory_context.get("text") or "")
+            except asyncio.TimeoutError:
+                logger.warning("legacy_memory_fallback_timed_out")
+            except Exception as exc:
+                logger.warning("legacy_memory_fallback_failed error_type=%s", type(exc).__name__)
+    try:
+        context_pack = await context_pack_task
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.warning("context_pack_failed error_type=%s", type(exc).__name__)
+        context_pack = assemble_context_pack(lc_messages, rolling_summary, summary_cursor=summary_cursor)
+    logger.info("context_pack session=%s stats=%s", session_id, context_pack.stats())
     initial_state: AgentState = {
+        "context_pack":         context_pack,
         "messages":             lc_messages,
         "turn_started_at":      turn_started_at,
         "session_id":           session_id,
@@ -553,7 +635,7 @@ async def stream_agent_response(
         "history":              history,
         "memory":               memory,
         "rolling_summary":      rolling_summary,
-        "user_memory_text":     str(user_memory_context.get("text") or ""),
+        "user_memory_text":     user_memory_text,
         "rag_chunks":           [],
         "rag_sources":          [],
         "tool_output":          None,
@@ -576,7 +658,7 @@ async def stream_agent_response(
         "evidence":              [],
         "citations":             [],
         "verification":          {},
-        "trace_id":              new_trace_id(),
+        "trace_id":              str(turn_key or new_trace_id())[:64],
         "query_transformed":    "",
         "retrieval_time":       0.0,
         "generation_time":      0.0,
@@ -600,6 +682,9 @@ async def stream_agent_response(
     _step_start_times: dict[str, float] = {}
     # Track which steps we've emitted activity events for (avoid duplicates)
     _emitted_activities: set[str] = set()
+
+    from package.app.agent.llm_usage import begin_turn_usage, log_turn_usage
+    turn_usage = begin_turn_usage()
 
     try:
         # Emit planning_started immediately — gives the frontend its first real activity.
@@ -657,6 +742,14 @@ async def stream_agent_response(
                     _emitted_activities.add("__planning__")
                     yield _activity_event(step_id="__planning__", tool_name="", plugin="", status="completed")
                     await asyncio.sleep(0)
+                waiting = [a for a in loop_result.get("awaiting_confirmation") or [] if a.get("action_id")]
+                if waiting:
+                    yield _event("approval_required", items=[
+                        {k: str(a.get(k) or "") for k in ("action_id", "plugin", "category", "summary")}
+                        for a in waiting
+                    ])
+                if loop_result.get("action_results"):
+                    yield _event("approval_result", items=loop_result["action_results"])
                 envelopes = loop_result.get("envelopes") or []
                 # Final dispatch statuses were already streamed live per tool call;
                 # the remaining work is to publish the sources that were discovered.
@@ -751,6 +844,8 @@ async def stream_agent_response(
         logger.exception("Agent graph error session=%s: %s", session_id, exc)
         yield _event("error", message=_llm_error_message(exc))
         yield _event("done")
+    finally:
+        log_turn_usage(session_id, turn_usage)
 
 
 async def warmup() -> None:

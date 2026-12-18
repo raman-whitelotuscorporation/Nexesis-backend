@@ -1,5 +1,5 @@
 """
-Whitelotus AI — MCP Server (Model Context Protocol 2024-11-05)
+Nexesis — MCP Server (Model Context Protocol 2024-11-05)
 
 Streamable HTTP transport at /mcp.
 

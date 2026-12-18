@@ -5,6 +5,8 @@ rest_api/main.py — API Gateway
 import inspect
 import logging
 import logging.config
+import time
+import uuid
 import uvicorn
 from contextlib import asynccontextmanager
 
@@ -69,7 +71,7 @@ async def lifespan(app: FastAPI):
         "JWT_SECRET_KEY": settings.JWT_SECRET_KEY,
         "TOKEN_ENCRYPTION_KEY": os.getenv("TOKEN_ENCRYPTION_KEY"),
     })
-    logger.info("Whitelotus AI Gateway starting.")
+    logger.info("Nexesis Gateway starting.")
     redis_connection = redis.from_url(
         settings.LIMITER_REDIS_URI, encoding="utf-8", decode_responses=True
     )
@@ -208,6 +210,32 @@ class StripErrorsMiddleware(BaseHTTPMiddleware):
         return response
 
 
+class RequestObservabilityMiddleware(BaseHTTPMiddleware):
+    """Attach a request ID and record response-start latency without buffering SSE."""
+
+    async def dispatch(self, request: Request, call_next):
+        supplied_id = request.headers.get("x-request-id", "").strip()
+        request_id = supplied_id[:128] if supplied_id and supplied_id.isascii() else str(uuid.uuid4())
+        request.state.request_id = request_id
+        started = time.perf_counter()
+        try:
+            response = await call_next(request)
+        except Exception:
+            logger.exception(
+                "http_request_failed request_id=%s method=%s path=%s duration_ms=%d",
+                request_id, request.method, request.url.path,
+                int((time.perf_counter() - started) * 1000),
+            )
+            raise
+        response.headers["X-Request-ID"] = request_id
+        logger.info(
+            "http_response_started request_id=%s method=%s path=%s status_code=%d duration_ms=%d",
+            request_id, request.method, request.url.path, response.status_code,
+            int((time.perf_counter() - started) * 1000),
+        )
+        return response
+
+
 # ── Middleware stack ──────────────────────────────────────────────────────────
 
 middleware = [
@@ -220,13 +248,14 @@ middleware = [
         expose_headers=["*"],
     ),
     Middleware(StripErrorsMiddleware),
+    Middleware(RequestObservabilityMiddleware),
 ]
 
 
 # ── App ───────────────────────────────────────────────────────────────────────
 
 app = FastAPI(
-    title="Whitelotus AI — Gateway",
+    title="Nexesis — Gateway",
     version=settings.APP_VERSION,
     lifespan=lifespan,
     middleware=middleware,
@@ -282,6 +311,10 @@ def prod():
         port=8000,
         log_level=settings.LOG_LEVEL.lower(),
         forwarded_allow_ips="*",
+        limit_concurrency=max(8, int(os.getenv("UVICORN_LIMIT_CONCURRENCY", "32"))),
+        backlog=max(16, int(os.getenv("UVICORN_BACKLOG", "64"))),
+        timeout_keep_alive=max(1, int(os.getenv("UVICORN_KEEPALIVE_SECONDS", "5"))),
+        access_log=True,
         headers=[
             ("server", "Apache"),
             ("X-Frame-Options", "SAMEORIGIN"),
@@ -295,5 +328,5 @@ def prod():
 
 
 if __name__ == "__main__":
-    logger.info("Whitelotus AI Gateway up and running!")
+    logger.info("Nexesis Gateway up and running!")
     dev() if settings.DEVELOP else prod()

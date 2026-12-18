@@ -441,10 +441,48 @@ async def update_issue(
         fields["assignee"] = {"accountId": assignee_account_id} if assignee_account_id else None
     if not fields:
         raise ValueError("No Jira fields to update")
+    issue_url = f"{_base(base_url, cloud_id)}/issue/{key}"
     async with pooled_request_client(JIRA_CLIENT, timeout=10.0) as c:
-        r = await c.put(f"{_base(base_url, cloud_id)}/issue/{key}", headers=_headers(token, email), json={"fields": fields})
+        r = await c.put(issue_url, headers=_headers(token, email), json={"fields": fields})
         r.raise_for_status()
-    return {"key": key, "updated": sorted(fields)}
+
+        result: dict[str, Any] = {"key": key, "updated": sorted(fields)}
+        # Jira's successful PUT response is commonly empty (204). It confirms
+        # acceptance, not that the requested assignee is now visible on the
+        # issue. Read the field back before reporting a reassignment as done.
+        if assignee_account_id is not None:
+            try:
+                check = await c.get(
+                    issue_url,
+                    headers=_headers(token, email),
+                    params={"fields": "assignee"},
+                )
+                check.raise_for_status()
+                issue_fields = (check.json() or {}).get("fields") or {}
+                assignee = issue_fields.get("assignee") or {}
+                actual_account_id = str(assignee.get("accountId") or "")
+                expected_account_id = str(assignee_account_id or "")
+                verified = actual_account_id == expected_account_id if expected_account_id else not bool(assignee)
+                result.update({
+                    "assignee_verified": verified,
+                    "assignee_account_id": actual_account_id or None,
+                    "assignee_display_name": assignee.get("displayName"),
+                })
+                if not verified:
+                    logger.warning(
+                        "jira_assignee_write_not_verified issue=%s expected_present=%s actual_present=%s",
+                        key, bool(expected_account_id), bool(actual_account_id),
+                    )
+            except Exception as exc:
+                # The PUT may already have succeeded. A failed verification read
+                # must be reported as uncertain, never as a failed write or success.
+                result["assignee_verified"] = None
+                result["assignee_verification_error"] = type(exc).__name__
+                logger.warning(
+                    "jira_assignee_verification_unavailable issue=%s error_type=%s",
+                    key, type(exc).__name__,
+                )
+    return result
 
 
 async def list_transitions(
@@ -498,6 +536,79 @@ async def add_comment(
         r.raise_for_status()
         data = r.json()
     return {"key": key, "comment_id": str(data.get("id") or "")}
+
+
+def _agile(cloud_id: str) -> str:
+    return f"{_ATLASSIAN_API}/ex/jira/{cloud_id}/rest/agile/1.0"
+
+
+async def resolve_sprint(ref: str, token: str = "", cloud_id: str = "", user_id: str = "") -> int:
+    """Turn a sprint ID, exact name, or 'active' into one sprint ID. Never guesses."""
+    text = str(ref or "").strip()
+    if text.isdigit() and int(text) > 0:
+        return int(text)
+    wanted = text.casefold()
+    current = wanted in {"active", "current", "active sprint", "current sprint", "open sprint"}
+    matches: list[dict[str, Any]] = []
+    for state in (["active"] if current else ["active", "future"]):
+        page_token = ""
+        while True:
+            page = await list_sprints_page(state=state, limit=100, page_token=page_token,
+                                           token=token, cloud_id=cloud_id, user_id=user_id)
+            matches += [s for s in page["items"] if current or str(s["name"]).casefold() == wanted]
+            page_token = page.get("next_page_token") or ""
+            if not page_token:
+                break
+    if len(matches) == 1:
+        return int(matches[0]["id"])
+    if not matches:
+        raise ValueError(f"No active or upcoming sprint matches '{text}'")
+    choices = ", ".join(f"{s['name']} (ID {s['id']})" for s in matches[:10])
+    raise ValueError(f"More than one sprint matches. Choose one: {choices}")
+
+
+async def _agile_write(path: str, body: dict, token: str, cloud_id: str) -> dict:
+    async with pooled_request_client(JIRA_CLIENT, timeout=10.0) as c:
+        r = await c.post(f"{_agile(cloud_id)}{path}", headers=_headers(token), json=body)
+        if r.status_code == 400:
+            data = r.json()
+            reasons = [*(data.get("errorMessages") or []), *(data.get("errors") or {}).values()]
+            raise ValueError("Jira rejected the change: " + "; ".join(map(str, reasons))[:250])
+        r.raise_for_status()
+        return r.json() if r.content else {}
+
+
+async def move_issue(issue_key: str, sprint: str = "", token: str = "", cloud_id: str = "", user_id: str = "") -> dict:
+    """Move an issue into a sprint, or to the backlog when sprint is 'backlog'."""
+    key = _checked_issue_key(issue_key)
+    if str(sprint).strip().casefold() == "backlog":
+        await _agile_write("/backlog/issue", {"issues": [key]}, token, cloud_id)
+        return {"key": key, "destination": "the backlog"}
+    sprint_id = await resolve_sprint(sprint, token, cloud_id, user_id)
+    await _agile_write(f"/sprint/{sprint_id}/issue", {"issues": [key]}, token, cloud_id)
+    return {"key": key, "destination": f"sprint {sprint_id}"}
+
+
+async def save_sprint(fields: dict, token: str = "", cloud_id: str = "", user_id: str = "") -> dict:
+    """Create a sprint (board_id given), or start, close or edit one (sprint given)."""
+    body = {}
+    for source, target in (("name", "name"), ("goal", "goal"), ("state", "state"),
+                           ("start_date", "startDate"), ("end_date", "endDate")):
+        value = str(fields.get(source) or "").strip()
+        if value:
+            if source in ("start_date", "end_date") and len(value) == 10:
+                value += "T00:00:00.000Z"
+            body[target] = value
+    if fields.get("sprint"):
+        if not body:
+            raise ValueError("Say what to change on the sprint")
+        sprint_id = await resolve_sprint(fields["sprint"], token, cloud_id, user_id)
+        data = await _agile_write(f"/sprint/{sprint_id}", body, token, cloud_id)
+    else:
+        if not fields.get("board_id") or not body.get("name"):
+            raise ValueError("A board ID and sprint name are required")
+        data = await _agile_write("/sprint", {**body, "originBoardId": int(fields["board_id"])}, token, cloud_id)
+    return {"id": data.get("id"), "name": data.get("name", ""), "state": data.get("state", "")}
 
 
 async def delete_issue(

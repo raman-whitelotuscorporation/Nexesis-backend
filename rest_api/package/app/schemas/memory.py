@@ -1,7 +1,7 @@
 """Saved-memory request and response schemas."""
 from __future__ import annotations
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from pydantic import Field
 from .common import BaseModel
 
@@ -29,3 +29,28 @@ class UserMemoryItemSchema(BaseModel):
 class UserMemoryListSchema(BaseModel):
     memory_enabled: bool = True
     memories: list[UserMemoryItemSchema] = Field(default_factory=list)
+
+
+class UserProcedureItemSchema(BaseModel):
+    skill_id: str
+    name: str
+    trigger_description: str
+    preconditions: dict[str, Any] = Field(default_factory=dict)
+    steps: list[dict[str, Any]] = Field(default_factory=list)
+    required_capabilities: list[str] = Field(default_factory=list)
+    approval_policy: str
+    version: int
+    status: Literal["candidate", "active", "deprecated"]
+    supporting_episode_ids: list[str] = Field(default_factory=list)
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class UserProcedureListSchema(BaseModel):
+    procedures: list[UserProcedureItemSchema] = Field(default_factory=list)
+
+
+class UserProcedureStatusSchema(BaseModel):
+    skill_id: str
+    version: int
+    status: Literal["active", "deprecated"]

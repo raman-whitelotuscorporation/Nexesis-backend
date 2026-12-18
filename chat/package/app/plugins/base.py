@@ -93,7 +93,7 @@ class ToolDefinition:
 
 class BasePlugin(ABC):
     """
-    Abstract base class for all Whitelotus AI plugins.
+    Abstract base class for all Nexesis plugins.
 
     Every plugin must implement:
       name          — unique identifier, e.g. "email", "jira"

@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import logging.config
+import os
 
 from package.app.settings import settings
 from package.app.managers.vector_store import get_pool, close_pool, _get_model
@@ -66,11 +67,26 @@ async def main():
         settings.EXCHANGE_RAG, settings.QUEUE_RAG, settings.RAG_SIG_REQUIRED,
     )
     try:
-        await listen(
-            exchange=settings.EXCHANGE_RAG,
-            exchange_type=settings.EXCHANGE_TYPE_RAG,
-            queue=settings.QUEUE_RAG,
-            pre_message_hook=_make_sig_verifier(),
+        # Keep large extraction/OCR/embedding jobs on a separate durable queue.
+        # Otherwise one 120-page PDF would occupy the shared RAG queue and delay
+        # chat retrieval/search RPCs for the duration of the ingestion.
+        await asyncio.gather(
+            listen(
+                exchange=settings.EXCHANGE_RAG,
+                exchange_type=settings.EXCHANGE_TYPE_RAG,
+                queue=settings.QUEUE_RAG,
+                pre_message_hook=_make_sig_verifier(),
+                prefetch_count=2,
+                ready_file=os.getenv("RABBIT_READY_FILE", "/tmp/rag-rabbit-ready"),
+            ),
+            listen(
+                exchange=settings.EXCHANGE_RAG_INGEST,
+                exchange_type=settings.EXCHANGE_TYPE_RAG,
+                queue=settings.QUEUE_RAG_INGEST,
+                pre_message_hook=_make_sig_verifier(),
+                prefetch_count=1,
+                ready_file=os.getenv("RAG_INGEST_READY_FILE", "/tmp/rag-ingest-rabbit-ready"),
+            ),
         )
     finally:
         from package.app.managers.retriever import close_search_cache

@@ -5,6 +5,7 @@ import concurrent.futures
 import json
 import logging
 import os
+import time
 
 import aio_pika
 
@@ -13,12 +14,19 @@ from sharedlib.responses import ServiceResponse
 
 logger = logging.getLogger(__name__)
 _RABBIT_URL = lambda: os.getenv("RABBIT_URL", "amqp://guest:guest@rabbitmq:5672/")
+def _env_positive_int(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.getenv(name, str(default))))
+    except (TypeError, ValueError):
+        return default
+
+
 _HANDLER_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
-    max_workers=max(2, int(os.getenv("HANDLER_MAX_WORKERS", "4"))),
+    max_workers=_env_positive_int("HANDLER_MAX_WORKERS", 2),
     thread_name_prefix="wl-handler",
 )
 _INGEST_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
-    max_workers=max(1, int(os.getenv("INGEST_MAX_WORKERS", "1"))),
+    max_workers=_env_positive_int("INGEST_MAX_WORKERS", 1),
     thread_name_prefix="wl-ingest",
 )
 _INGEST_METHODS = frozenset({"ingest_text", "ingest_file", "document_update_text"})
@@ -66,6 +74,7 @@ async def _handle_message(
             if not allowed:
                 return
 
+        handler_started = time.perf_counter()
         try:
             if method:
                 loop = asyncio.get_running_loop()
@@ -76,6 +85,15 @@ async def _handle_message(
         except Exception as exc:
             logger.exception("listen: handler error method=%s: %s", method, exc)
             response = ServiceResponse(500, f"Service error: method={method} corr_id={corr_id}")
+
+        logger.info(
+            "rabbit_handler_completed queue=%s method=%s corr_id=%s code=%s elapsed_ms=%d",
+            queue_name,
+            method or "unknown",
+            corr_id,
+            response.get("code") if isinstance(response, dict) else "unknown",
+            int((time.perf_counter() - handler_started) * 1000),
+        )
 
         if message.reply_to and source:
             # A service must never publish an RPC response back to its own request
@@ -112,7 +130,19 @@ async def listen(
     max_retries: int = 10,
     retry_delay: float = 3.0,
     pre_message_hook=None,
+    prefetch_count: int | None = None,
+    ready_file: str | None = None,
 ) -> None:
+    ready_file = str(ready_file or os.getenv("RABBIT_READY_FILE", "")).strip()
+    if ready_file:
+        # Container restarts preserve the writable layer. Clear a stale marker
+        # before reconnecting so health checks cannot accept an unbound worker.
+        from pathlib import Path
+        try:
+            Path(ready_file).unlink(missing_ok=True)
+        except OSError:
+            logger.warning("listen: could not clear stale readiness marker=%s", ready_file)
+
     for attempt in range(1, max_retries + 1):
         try:
             connection = await aio_pika.connect_robust(_RABBIT_URL())
@@ -125,7 +155,8 @@ async def listen(
             await asyncio.sleep(retry_delay)
 
     channel = await connection.channel()
-    await channel.set_qos(prefetch_count=10)
+    prefetch_count = max(1, int(prefetch_count or _env_positive_int("RABBIT_PREFETCH_COUNT", 1)))
+    await channel.set_qos(prefetch_count=prefetch_count)
     mq_exchange = await channel.declare_exchange(
         exchange,
         aio_pika.ExchangeType.FANOUT if exchange_type == "fanout" else aio_pika.ExchangeType.DIRECT,
@@ -133,8 +164,21 @@ async def listen(
     )
     mq_queue = await channel.declare_queue(queue or f"{exchange}_queue", durable=True)
     await mq_queue.bind(mq_exchange)
-    logger.info("listen: bound to exchange=%s queue=%s", exchange, mq_queue.name)
+    if ready_file:
+        Path(ready_file).parent.mkdir(parents=True, exist_ok=True)
+        Path(ready_file).touch()
+    logger.info(
+        "listen: bound to exchange=%s queue=%s prefetch=%d",
+        exchange, mq_queue.name, prefetch_count,
+    )
 
-    async with mq_queue.iterator() as queue_iter:
-        async for message in queue_iter:
-            asyncio.create_task(_handle_message(message, exchange, mq_queue.name, channel, pre_message_hook))
+    try:
+        async with mq_queue.iterator() as queue_iter:
+            async for message in queue_iter:
+                asyncio.create_task(_handle_message(message, exchange, mq_queue.name, channel, pre_message_hook))
+    finally:
+        if ready_file:
+            try:
+                Path(ready_file).unlink(missing_ok=True)
+            except OSError:
+                logger.warning("listen: could not remove readiness marker=%s", ready_file)

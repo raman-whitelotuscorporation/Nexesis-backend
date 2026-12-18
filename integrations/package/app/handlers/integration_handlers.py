@@ -391,6 +391,11 @@ _JIRA_SCOPES    = " ".join([
     "write:jira-work",
     "read:jira-user",
     "read:board-scope:jira-software",
+    "read:sprint:jira-software",
+    "write:sprint:jira-software",
+    "read:project:jira",
+    "read:issue-details:jira",
+    "read:jql:jira",
     "offline_access",
 ])
 
@@ -886,7 +891,7 @@ async def jira_projects(
     token, cloud_id = await _resolve_jira_token(x_user_id, x_internal_secret)
     if not token or not cloud_id:
         raise HTTPException(401, "Jira is not connected or the session has expired; reconnect Jira from the Plugins page.")
-    key = f"jira:projects:{x_user_id or 'env'}"
+    key = f"jira:projects:{x_user_id or 'env'}:{cloud_id}"
     if cached := await _cache_get_authorized(key, x_user_id, x_internal_secret):
         return cached
     try:
@@ -946,8 +951,8 @@ async def _jira_write_context(x_user_id: str, x_internal_secret: str) -> tuple[s
     return token, cloud_id
 
 
-async def _jira_forget_issue(x_user_id: str, issue_key: str) -> None:
-    await cache_delete(f"jira:issue:{x_user_id or 'env'}:{issue_key}")
+async def _jira_forget_issue(x_user_id: str, issue_key: str, cloud_id: str = "") -> None:
+    await cache_delete(f"jira:issue:{x_user_id or 'env'}:{cloud_id}:{issue_key}")
 
 
 @router.put("/jira/issue/{issue_key}")
@@ -965,7 +970,7 @@ async def jira_update_issue(
         )
     except Exception as e:
         _jira_err(e, "Jira update issue")
-    await _jira_forget_issue(x_user_id, issue_key)
+    await _jira_forget_issue(x_user_id, issue_key, cloud_id)
     return result
 
 
@@ -998,7 +1003,7 @@ async def jira_transition_issue(
         raise HTTPException(409, f"That transition is not available. Available: {exc}") from exc
     except Exception as e:
         _jira_err(e, "Jira transition issue")
-    await _jira_forget_issue(x_user_id, issue_key)
+    await _jira_forget_issue(x_user_id, issue_key, cloud_id)
     return result
 
 
@@ -1014,8 +1019,41 @@ async def jira_add_comment(
         result = await jira_client.add_comment(issue_key, req.body, token=token, cloud_id=cloud_id)
     except Exception as e:
         _jira_err(e, "Jira add comment")
-    await _jira_forget_issue(x_user_id, issue_key)
+    await _jira_forget_issue(x_user_id, issue_key, cloud_id)
     return result
+
+
+@router.post("/jira/issue/{issue_key}/sprint")
+async def jira_move_issue(
+    issue_key: str,
+    req: dict,
+    x_user_id: str = Header(default="", alias="X-User-Id"),
+    x_internal_secret: str = Header(default="", alias="X-Internal-Secret"),
+):
+    token, cloud_id = await _jira_write_context(x_user_id, x_internal_secret)
+    try:
+        result = await jira_client.move_issue(issue_key, str(req.get("sprint") or ""), token=token, cloud_id=cloud_id, user_id=x_user_id)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    except Exception as e:
+        _jira_err(e, "Jira move issue")
+    await _jira_forget_issue(x_user_id, issue_key, cloud_id)
+    return result
+
+
+@router.post("/jira/sprints")
+async def jira_save_sprint(
+    req: dict,
+    x_user_id: str = Header(default="", alias="X-User-Id"),
+    x_internal_secret: str = Header(default="", alias="X-Internal-Secret"),
+):
+    token, cloud_id = await _jira_write_context(x_user_id, x_internal_secret)
+    try:
+        return await jira_client.save_sprint(req, token=token, cloud_id=cloud_id, user_id=x_user_id)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    except Exception as e:
+        _jira_err(e, "Jira save sprint")
 
 
 @router.delete("/jira/issue/{issue_key}")
@@ -1030,7 +1068,7 @@ async def jira_delete_issue(
         result = await jira_client.delete_issue(issue_key, delete_subtasks, token=token, cloud_id=cloud_id)
     except Exception as e:
         _jira_err(e, "Jira delete issue")
-    await _jira_forget_issue(x_user_id, issue_key)
+    await _jira_forget_issue(x_user_id, issue_key, cloud_id)
     return result
 
 
@@ -1047,7 +1085,7 @@ async def jira_issues(
     token, cloud_id = await _resolve_jira_token(x_user_id, x_internal_secret)
     if not token or not cloud_id:
         raise HTTPException(401, "Jira is not connected or the session has expired; reconnect Jira from the Plugins page.")
-    key = f"jira:issues:{x_user_id or 'env'}:{project}:{status}"
+    key = f"jira:issues:{x_user_id or 'env'}:{cloud_id}:{project}:{status}"
     if cached := await _cache_get_authorized(key, x_user_id, x_internal_secret):
         return cached
     try:
@@ -1177,7 +1215,7 @@ async def jira_issue(
     token, cloud_id = await _resolve_jira_token(x_user_id, x_internal_secret)
     if not token or not cloud_id:
         raise HTTPException(401, "Jira is not connected or the session has expired; reconnect Jira from the Plugins page.")
-    key = f"jira:issue:{x_user_id or 'env'}:{issue_key}"
+    key = f"jira:issue:{x_user_id or 'env'}:{cloud_id}:{issue_key}"
     if cached := await _cache_get_authorized(key, x_user_id, x_internal_secret):
         return cached
     try:
@@ -1190,7 +1228,7 @@ async def jira_issue(
 
 @router.get("/jira/sprints/{sprint_id}/issues/page")
 async def jira_sprint_issues_page(
-    sprint_id: int,
+    sprint_id: str,
     limit: int = Query(default=50, ge=1, le=100),
     page_token: str = Query(default=""),
     x_user_id: str = Header(default="", alias="X-User-Id"),
@@ -1198,6 +1236,7 @@ async def jira_sprint_issues_page(
 ):
     token, cloud_id = await _require_jira_read_token(x_user_id, x_internal_secret)
     try:
+        sprint_id = await jira_client.resolve_sprint(sprint_id, token, cloud_id, x_user_id)
         return await jira_client.list_sprint_issues_page(
             sprint_id, limit=limit, page_token=page_token, token=token, cloud_id=cloud_id, user_id=x_user_id,
         )
@@ -3859,30 +3898,15 @@ async def google_cal_create_event(
 ):
     access_token = await _gcal_access_token(x_user_id, x_internal_secret)
     body = await request.json()
-    from datetime import datetime as _datetime
-    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Calendar event must be a JSON object")
     timezone_name = str(body.pop("timezone", "") or "").strip()
-    start_tz = (body.get("start") or {}).get("timeZone", "") if isinstance(body.get("start"), dict) else ""
-    end_tz = (body.get("end") or {}).get("timeZone", "") if isinstance(body.get("end"), dict) else ""
-    timezone_name = timezone_name or start_tz or end_tz
-    for field in ("start", "end"):
-        value = body.get(field)
-        if not isinstance(value, dict) or not value.get("dateTime"):
-            continue
-        try:
-            parsed = _datetime.fromisoformat(str(value["dateTime"]).replace("Z", "+00:00"))
-        except ValueError as exc:
-            raise HTTPException(400, f"Calendar {field}.dateTime must be ISO format") from exc
-        if parsed.tzinfo is None:
-            if not timezone_name:
-                raise HTTPException(400, f"Calendar {field}.dateTime is timezone-naive; provide the user's IANA timezone")
-            try:
-                ZoneInfo(timezone_name)
-            except (ZoneInfoNotFoundError, ValueError) as exc:
-                raise HTTPException(400, "Invalid IANA timezone for calendar event") from exc
-            value["timeZone"] = timezone_name
-        elif timezone_name:
-            value.setdefault("timeZone", timezone_name)
+    try:
+        # Keep all Calendar writes on the same normalization path. In particular,
+        # naive local wall times become RFC3339 datetimes with an explicit offset.
+        body = google_cal_client.normalize_event_times(body, timezone_name)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     async with pooled_request_client(GOOGLE_CAL_CLIENT, timeout=10.0) as c:
         r = await c.post(
             f"{_GCAL_API}/calendars/primary/events",
@@ -3890,7 +3914,27 @@ async def google_cal_create_event(
             json=body,
         )
     if r.status_code not in (200, 201):
-        raise HTTPException(r.status_code, f"Google Calendar error: {r.text}")
+        provider_message = ""
+        try:
+            payload = r.json()
+            error = payload.get("error") if isinstance(payload, dict) else None
+            if isinstance(error, dict):
+                provider_message = str(error.get("message") or "")
+                details = error.get("errors")
+                if not provider_message and isinstance(details, list):
+                    provider_message = next(
+                        (str(item.get("message") or "") for item in details if isinstance(item, dict) and item.get("message")),
+                        "",
+                    )
+        except (ValueError, TypeError):
+            provider_message = ""
+        provider_message = " ".join(provider_message.split())[:240]
+        safe_detail = provider_message or f"Provider rejected the request (HTTP {r.status_code})."
+        logger.warning(
+            "google_cal_create_event_rejected status=%d reason=%s",
+            r.status_code, safe_detail[:160],
+        )
+        raise HTTPException(r.status_code, f"Google Calendar rejected the event: {safe_detail}")
     return r.json()
 
 

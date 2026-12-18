@@ -1,4 +1,4 @@
-"""Google Drive Plugin — Whitelotus AI — Full Implementation"""
+"""Google Drive Plugin — Nexesis— Full Implementation"""
 from __future__ import annotations
 import re
 import httpx

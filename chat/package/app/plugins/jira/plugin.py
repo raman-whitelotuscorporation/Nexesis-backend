@@ -137,17 +137,24 @@ class JiraPlugin(BasePlugin):
                 operation_resource="jira_issue"),
             ToolDefinition(
                 name="update_issue",
-                description="Edit fields of an existing Jira issue. Only the fields provided are changed.",
+                description=(
+                    "Update fields on an existing Jira issue. Supply its complete issue key, such as SCRUM-1; "
+                    "the project key is already part of that issue key, so do not ask for a separate project key. "
+                    "A current status or project lookup is not required for a field update. "
+                    "For reassignment, provide the target user's display name or email in assignee_account_id; "
+                    "the backend resolves the unique Jira account identity. Only fields supplied are changed, "
+                    "and the exact update is staged for the existing user-confirmation workflow."
+                ),
                 category=ToolCategory.WRITE,
                 params={
-                    "issue_key":           {"type": "string", "description": "Issue key, e.g. PROJ-123", "x-allow-user-supplied-identifier": True, "x-provider-id-pattern": r"[A-Z][A-Z0-9_-]{1,30}-[0-9]+"},
+                    "issue_key":           {"type": "string", "description": "Complete existing Jira issue key, e.g. SCRUM-1. Its project key is included in this value; no separate project parameter is needed.", "x-allow-user-supplied-identifier": True, "x-provider-id-pattern": r"[A-Z][A-Z0-9_-]{1,30}-[0-9]+"},
                     "summary":             {"type": "string", "description": "New title"},
                     "description":         {"type": "string", "description": "New description (replaces the old one)"},
                     "labels":              {"type": "array", "items": {"type": "string"}, "description": "Complete new label list"},
                     "priority":            {"type": "string", "description": "Priority name, e.g. High"},
                     "assignee_account_id": {
                         "type": "string",
-                        "description": "Assignee's Jira display name or email address. The backend searches the connected Jira directory and resolves the unique provider identity; do not require the user to supply an internal account ID.",
+                        "description": "Target assignee's Jira display name or email address. Pass the name/email supplied by the user; the backend searches the connected Jira directory and resolves the unique provider account ID. Do not ask for an internal account ID or a separate project key.",
                         # Names and emails are lookup queries, never assumed IDs.
                         # Jira returns the opaque accountId from its directory.
                         "x-allow-user-supplied-identifier": False,
@@ -220,18 +227,64 @@ class JiraPlugin(BasePlugin):
                 operation_kind="delete",
                 operation_resource="jira_issue"),
             ToolDefinition(
+                name="move_issue_to_sprint",
+                description="Move or add a Jira issue into a sprint, or move it to the backlog.",
+                category=ToolCategory.WRITE,
+                params={
+                    "issue_key": {"type": "string", "description": "Issue key, e.g. PROJ-123", "x-allow-user-supplied-identifier": True, "x-provider-id-pattern": r"[A-Z][A-Z0-9_-]{1,30}-[0-9]+"},
+                    "sprint": {"type": "string", "description": "Sprint ID, exact sprint name, 'active', or 'backlog'"},
+                },
+                required_params=["issue_key", "sprint"],
+                requires_confirmation=True,
+                entity_params={'issue_key': 'jira_issue'},
+                entity_id_fields={'issue_key': ['key', 'issue_key']},
+                preflight_read={"tool": "get_issue", "arguments": {"ticket": "issue_key"}, "required": ["ticket"]},
+                operation_kind="update",
+                operation_resource="jira_issue"),
+            ToolDefinition(
+                name="create_sprint",
+                description="Create a new sprint on a Jira board. Get the board ID with list_boards.",
+                category=ToolCategory.WRITE,
+                params={
+                    "board_id": {"type": "string", "description": "Jira board ID", "x-allow-user-supplied-identifier": True, "x-provider-id-pattern": r"[0-9]+", "x-prefer-lookup-before-provider-id": True},
+                    "name": {"type": "string", "description": "Sprint name"},
+                    "goal": {"type": "string", "description": "Sprint goal"},
+                    "start_date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "end_date": {"type": "string", "description": "YYYY-MM-DD"},
+                },
+                required_params=["board_id", "name"],
+                requires_confirmation=True,
+                entity_params={'board_id': 'jira_board'},
+                entity_id_fields={'board_id': ['id', 'board_id']},
+                operation_kind="create",
+                operation_resource="jira_sprint"),
+            ToolDefinition(
+                name="update_sprint",
+                description="Start, close, complete, rename or reschedule a Jira sprint. Starting requires start and end dates.",
+                category=ToolCategory.WRITE,
+                params={
+                    "sprint": {"type": "string", "description": "Sprint ID, exact name, or 'active'"},
+                    "state": {"type": "string", "description": "'active' to start, 'closed' to complete"},
+                    "name": {"type": "string", "description": "Sprint name"},
+                    "goal": {"type": "string", "description": "Sprint goal"},
+                    "start_date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "end_date": {"type": "string", "description": "YYYY-MM-DD"},
+                },
+                required_params=["sprint"],
+                requires_confirmation=True,
+                operation_kind="update",
+                operation_resource="jira_sprint"),
+            ToolDefinition(
                 name="list_sprint_issues",
                 description="List issues belonging to a Jira sprint, with continuation pagination.",
                 category=ToolCategory.READ,
                 params={
-                    "sprint_id": {"type": "integer", "minimum": 1, "description": "Jira sprint ID"},
+                    "sprint_id": {"type": "string", "description": "Sprint ID, exact sprint name, or 'active'"},
                     "limit": {"type": "integer", "default": 50, "minimum": 1, "maximum": 100},
                     "page_token": {"type": "string", "description": "Opaque continuation token from the previous page", "x-pagination-token": True},
                 },
                 required_params=["sprint_id"], requires_confirmation=False,
 
-                entity_params={'sprint_id': 'jira_sprint'},
-                entity_id_fields={'sprint_id': ['id', 'sprint_id']},
                 produces=['jira_issue'],),
             ToolDefinition(
                 name="get_issue_changelog",
@@ -293,7 +346,8 @@ class JiraPlugin(BasePlugin):
                 description=(
                     "List Jira sprints for a project or all boards. "
                     "Use state='active' for current sprints, 'future' for upcoming, 'closed' for past. "
-                    "Optionally filter by project key."
+                    "Optionally filter by project key. "
+                    "Returns sprints only, NOT their tickets: to show tickets in a sprint, then call list_sprint_issues."
                 ),
                 category=ToolCategory.READ,
                 params={
@@ -348,13 +402,21 @@ class JiraPlugin(BasePlugin):
                         f"Type: {i.get('type', '')} | Status: {i['status']} | Assignee: {i['assignee']}",
                         f"Link: {i['url']}",
                     ]
-                    if i.get("description"):
-                        lines.append(f"\nDescription:\n{i['description']}")
+                    # Comments come BEFORE the description: downstream size limits cut the end of the
+                    # text, and a long description used to push every comment out of view.
                     comments = i.get("comments") or []
                     if comments:
-                        lines.append(f"\nComments ({len(comments)}):")
-                        for cm in comments[:5]:
-                            lines.append(f"  {cm.get('author', 'Unknown')} — {cm.get('body', '').strip()[:200]}")
+                        lines.append(f"\nComments ({len(comments)}), oldest first:")
+                        for cm in comments[:20]:
+                            when = str(cm.get("created") or "")[:16]
+                            lines.append(
+                                f"  {cm.get('author', 'Unknown')}{' (' + when + ')' if when else ''} — "
+                                f"{' '.join(str(cm.get('body', '')).split())[:800]}"
+                            )
+                    else:
+                        lines.append("\nComments (0): none on this ticket.")
+                    if i.get("description"):
+                        lines.append(f"\nDescription:\n{str(i['description'])[:3000]}")
                     return ToolResult.success("\n".join(lines), data=i)
 
                 elif tool_name == "search_users":
@@ -443,6 +505,33 @@ class JiraPlugin(BasePlugin):
                             return ToolResult("error", str(detail)[:300], error_code="conflict", user_message=str(detail)[:300])
                         return _jira_http_failure(r.status_code, detail)
                     d = r.json()
+                    if (
+                        tool_name == "update_issue"
+                        and "assignee_account_id" in arguments
+                        and d.get("assignee_verified") is not True
+                    ):
+                        if d.get("assignee_verified") is False:
+                            actual_name = str(d.get("assignee_display_name") or "the current assignee")
+                            return ToolResult(
+                                "error",
+                                f"Jira accepted the update request for {key}, but a follow-up read shows that the requested assignee was not applied. The issue still reports {actual_name}.",
+                                data=d,
+                                error_code="write_not_verified",
+                                user_message=(
+                                    f"The Jira update was accepted, but {key} is not verified as assigned to the requested user. "
+                                    "I have not reported the reassignment as successful."
+                                ),
+                            )
+                        return ToolResult(
+                            "unknown",
+                            f"Jira accepted the update request for {key}, but the follow-up read failed. The final assignee state is unknown; do not retry until the issue is checked.",
+                            data=d,
+                            error_code="write_verification_unavailable",
+                            user_message=(
+                                f"The Jira update request for {key} was accepted, but I could not verify its final assignee state. "
+                                "Please check the issue before trying the assignment again."
+                            ),
+                        )
                     labels = {
                         "update_issue": f"Updated {d.get('key')} ✓",
                         "transition_issue": f"Moved {d.get('key')} to {d.get('status')} ✓",
@@ -450,6 +539,25 @@ class JiraPlugin(BasePlugin):
                         "delete_issue": f"Deleted {d.get('key')} ✓",
                     }
                     return ToolResult.success(labels[tool_name], data=d)
+
+                elif tool_name in {"move_issue_to_sprint", "create_sprint", "update_sprint"}:
+                    if tool_name == "move_issue_to_sprint":
+                        key = quote(str(arguments.get("issue_key") or "").strip(), safe="")
+                        r = await c.post(f"{_BASE}/jira/issue/{key}/sprint", json={"sprint": arguments.get("sprint", "")}, headers=headers)
+                    else:
+                        r = await c.post(f"{_BASE}/jira/sprints", json=dict(arguments), headers=headers)
+                    if r.status_code != 200:
+                        try:
+                            detail = r.json().get("detail", "")
+                        except Exception:
+                            detail = ""
+                        if r.status_code == 409 and detail:
+                            return ToolResult("error", str(detail)[:300], error_code="conflict", user_message=str(detail)[:300])
+                        return _jira_http_failure(r.status_code, detail)
+                    d = r.json()
+                    text = (f"Moved {d.get('key')} to {d.get('destination')} ✓" if tool_name == "move_issue_to_sprint"
+                            else f"Saved sprint {d.get('name')} ({d.get('state')}) ✓")
+                    return ToolResult.success(text, data=d)
 
                 elif tool_name == "search_issues":
                     # Resolve assignee if needed
@@ -560,14 +668,7 @@ class JiraPlugin(BasePlugin):
                         sprint_id = arguments.get("sprint_id")
                         if sprint_id in (None, ""):
                             return ToolResult("error", "Please provide a Jira sprint ID.", error_code="invalid_arguments", user_message="Please provide a Jira sprint ID.")
-                        try:
-                            sprint_id = int(sprint_id)
-                        except (TypeError, ValueError):
-                            return ToolResult("error", "Jira sprint ID must be a positive integer.",
-                                              error_code="bad_request", user_message="Jira sprint ID must be a positive integer.")
-                        if sprint_id < 1:
-                            return ToolResult("error", "Jira sprint ID must be a positive integer.",
-                                              error_code="bad_request", user_message="Jira sprint ID must be a positive integer.")
+                        sprint_id = quote(str(sprint_id).strip(), safe="")
                         endpoint = f"{_BASE}/jira/sprints/{sprint_id}/issues/page"
                         params = {"limit": limit, "page_token": page_token}
                     elif tool_name == "get_issue_changelog":

@@ -45,7 +45,7 @@ RUN find /opt/app -name "*.sh" -exec sed -i 's/\r$//' {} + \
 USER appuser
 ENV PATH="/opt/app/.venv/bin:$PATH"
 
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8002/api/session-svc/ping')" || exit 1
+HEALTHCHECK --interval=10s --timeout=5s --retries=3 --start-period=20s \
+    CMD test -f /tmp/session-migrations-complete && kill -0 1
 
 CMD ["/opt/app/run.sh"]

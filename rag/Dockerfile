@@ -29,9 +29,12 @@ ARG APP_DIR=rag
 
 WORKDIR /opt/app
 
-RUN useradd -m appuser \
-    && mkdir -p /data/ingest \
-    && chown -R appuser /opt/app /data/ingest
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tesseract-ocr \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd -m appuser \
+    && mkdir -p /data/ingest /data/fastembed \
+    && chown -R appuser /opt/app /data/ingest /data/fastembed
 
 COPY --from=builder --chown=appuser /opt/app/.venv  .venv
 COPY --from=builder --chown=appuser /opt/app/package ./package
@@ -44,7 +47,7 @@ RUN sed -i 's/\r$//' /opt/app/run.sh \
 USER appuser
 ENV PATH="/opt/app/.venv/bin:$PATH"
 
-HEALTHCHECK --interval=30s --timeout=10s --retries=5 --start-period=120s \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8004/api/rag-svc/ping')" || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 --start-period=180s \
+    CMD test -f /tmp/rag-rabbit-ready || exit 1
 
 CMD ["/opt/app/run.sh"]

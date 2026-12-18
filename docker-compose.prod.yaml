@@ -1,3 +1,7 @@
+# Pin the Compose project name. It must match the project that owns the existing
+# data volumes (app_postgres, app_rabbitmq_data, ...), i.e. the ~/app directory name.
+name: app
+
 networks:
   whitelotus:
     name: whitelotus
@@ -7,20 +11,32 @@ volumes:
     driver: local
   redis:
     driver: local
+  rabbitmq_data:
+    driver: local
   ingest_staging:
     driver: local
+  rag_models:
+    driver: local
   certbot_conf:
-    driver: local
+    external: true
+    name: whitelotus_ai_certbot_conf
   certbot_www:
-    driver: local
+    external: true
+    name: whitelotus_ai_certbot_www
 
-x-ecr: &ecr ${ECR_REGISTRY}
+x-default-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 
+# Probes are cheap (bash /dev/tcp or busybox wget) and the timeout is generous so a
+# busy 1-vCPU host never marks a healthy container unhealthy.
 x-common-healthcheck: &common-healthcheck
   interval: 30s
-  timeout: 5s
-  retries: 3
-  start_period: 30s
+  timeout: 15s
+  retries: 5
+  start_period: 120s
 
 x-depends-infra: &depends-infra
   postgres:
@@ -37,6 +53,20 @@ services:
   postgres:
     image: pgvector/pgvector:pg16
     container_name: postgres
+    command:
+      - postgres
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - work_mem=2MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - max_connections=20
+      - -c
+      - max_parallel_workers=1
+      - -c
+      - max_worker_processes=2
     environment:
       POSTGRES_USER:     ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -45,6 +75,11 @@ services:
       - postgres:/var/lib/postgresql/data
     networks:
       - whitelotus
+    mem_limit: 160m
+    mem_reservation: 112m
+    cpu_shares: 256
+    pids_limit: 64
+    logging: *default-logging
     restart: always
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
@@ -55,11 +90,16 @@ services:
   redis:
     image: redis:7
     container_name: redis
-    command: redis-server --appendonly yes
+    command: redis-server --appendonly yes --maxmemory 16mb --maxmemory-policy volatile-lru
     volumes:
       - redis:/data
     networks:
       - whitelotus
+    mem_limit: 48m
+    mem_reservation: 24m
+    cpu_shares: 128
+    pids_limit: 32
+    logging: *default-logging
     restart: always
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -68,20 +108,32 @@ services:
       retries: 5
 
   rabbitmq:
-    image: rabbitmq:3.13-management
+    image: rabbitmq:3.13
     container_name: rabbitmq
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBIT_USER}
       RABBITMQ_DEFAULT_PASS: ${RABBIT_PASS}
+      # This host has one vCPU. Avoid starting an oversized Erlang scheduler pool.
+      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: "+S 1:1"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+      - ./ops/rabbitmq.conf:/etc/rabbitmq/conf.d/30-whitelotus.conf:ro
     networks:
       - whitelotus
+    # The previous 96 MiB cap can starve the Erlang VM and broker startup.
+    # Keep this bounded while retaining host memory headroom.
+    mem_limit: 224m
+    mem_reservation: 160m
+    cpu_shares: 256
+    pids_limit: 96
+    logging: *default-logging
     restart: always
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "check_port_connectivity"]
-      interval: 10s
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+      interval: 30s
       timeout: 10s
-      retries: 10
-      start_period: 60s
+      retries: 8
+      start_period: 180s
 
   # ── Application Services ─────────────────────────────────────────────────────
 
@@ -92,27 +144,78 @@ services:
     environment:
       - POSTGRES_HOST=postgres
       - RABBIT_URL=amqp://${RABBIT_USER}:${RABBIT_PASS}@rabbitmq:5672/
+      - JSON_FORMAT=true
+      - DB_POOL_SIZE=1
+      - DB_MAX_OVERFLOW=0
+      - DB_POOL_TIMEOUT_SECONDS=5
+      - HANDLER_MAX_WORKERS=1
+      - RABBIT_PREFETCH_COUNT=1
+      - RABBIT_READY_FILE=/tmp/session-rabbit-ready
     networks:
       - whitelotus
+    mem_limit: 96m
+    mem_reservation: 64m
+    cpu_shares: 128
+    pids_limit: 48
+    logging: *default-logging
     restart: always
-    depends_on: *depends-infra
+    depends_on:
+      <<: *depends-infra
+      user:
+        condition: service_healthy
     healthcheck:
-      <<: *common-healthcheck
-      test: ["CMD-SHELL", "grep -q python /proc/*/cmdline 2>/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 240s
+      test: ["CMD-SHELL", "test -f /tmp/session-migrations-complete && test -f /tmp/session-rabbit-ready && kill -0 1"]
 
   rag:
     image: ${ECR_REGISTRY}/whitelotus-ai:rag-${TAG:-latest}
     container_name: rag
-    user: "0:0"
     env_file: .env.prod
     environment:
+      - DOCUMENT_STORAGE_BACKEND=s3
+      - MAX_DOCUMENT_SIZE_MB=20
+      - DOCUMENT_INGEST_TIMEOUT_SECONDS=1800
+      - FASTEMBED_CACHE_PATH=/data/fastembed
+      - EMBED_BATCH_SIZE=4
+      - INGEST_MAX_WORKERS=1
+      - HANDLER_MAX_WORKERS=2
+      - MAX_THREADS=1
+      - OMP_NUM_THREADS=1
+      - OPENBLAS_NUM_THREADS=1
+      - MKL_NUM_THREADS=1
+      - NUMEXPR_NUM_THREADS=1
+      - TOKENIZERS_PARALLELISM=false
       - POSTGRES_HOST=postgres
       - PGVECTOR_DSN=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       - RABBIT_URL=amqp://${RABBIT_USER}:${RABBIT_PASS}@rabbitmq:5672/
+      - JSON_FORMAT=true
+      - DB_POOL_SIZE=1
+      - DB_MAX_OVERFLOW=0
+      - DB_POOL_TIMEOUT_SECONDS=5
+      - VECTOR_POOL_MIN_SIZE=1
+      - VECTOR_POOL_MAX_SIZE=1
+      - RABBIT_PREFETCH_COUNT=2
+      - RABBIT_READY_FILE=/tmp/rag-rabbit-ready
+      - EXCHANGE_RAG_INGEST=wl_rag_ingest_exchange
+      - QUEUE_RAG_INGEST=wl_rag_ingest_queue
+      - RAG_INGEST_READY_FILE=/tmp/rag-ingest-rabbit-ready
+      - PROVIDER_HTTP_MAX_CONNECTIONS=4
+      - PROVIDER_HTTP_MAX_KEEPALIVE=2
+      - INTERNAL_HTTP_MAX_CONNECTIONS=4
+      - INTERNAL_HTTP_MAX_KEEPALIVE=2
     networks:
       - whitelotus
     volumes:
       - ingest_staging:/data/ingest
+      - rag_models:/data/fastembed
+    mem_limit: 448m
+    mem_reservation: 288m
+    cpu_shares: 512
+    pids_limit: 96
+    logging: *default-logging
     restart: always
     depends_on:
       <<: *depends-infra
@@ -120,8 +223,8 @@ services:
         condition: service_healthy
     healthcheck:
       <<: *common-healthcheck
-      test: ["CMD-SHELL", "grep -q python /proc/*/cmdline 2>/dev/null || exit 1"]
-      start_period: 60s
+      test: ["CMD-SHELL", "test -f /tmp/rag-rabbit-ready && test -f /tmp/rag-ingest-rabbit-ready"]
+      start_period: 240s
 
   integrations:
     image: ${ECR_REGISTRY}/whitelotus-ai:integrations-${TAG:-latest}
@@ -131,16 +234,33 @@ services:
       - POSTGRES_HOST=postgres
       - RABBIT_URL=amqp://${RABBIT_USER}:${RABBIT_PASS}@rabbitmq:5672/
       - FRONTEND_URL=https://54.81.1.130.nip.io/app
+      - JSON_FORMAT=true
+      - DB_POOL_SIZE=1
+      - DB_MAX_OVERFLOW=0
+      - DB_POOL_TIMEOUT_SECONDS=5
+      - UVICORN_LIMIT_CONCURRENCY=12
+      - UVICORN_BACKLOG=32
+      - UVICORN_KEEPALIVE_SECONDS=5
+      - PROVIDER_HTTP_MAX_CONNECTIONS=4
+      - PROVIDER_HTTP_MAX_KEEPALIVE=2
+      - INTERNAL_HTTP_MAX_CONNECTIONS=4
+      - INTERNAL_HTTP_MAX_KEEPALIVE=2
     networks:
       - whitelotus
+    # The integrations process imports several provider SDKs during startup.
+    # 96 MiB/0.04 CPU left it at 97.7% memory and starved the health probe.
+    mem_limit: 160m
+    mem_reservation: 96m
+    cpu_shares: 256
+    pids_limit: 96
+    logging: *default-logging
     restart: always
-    depends_on:
-      redis:
-        condition: service_healthy
+    volumes:
+      - ./ops/healthcheck.sh:/healthcheck.sh:ro
+    depends_on: *depends-infra
     healthcheck:
       <<: *common-healthcheck
-      test: ["CMD-SHELL", "grep -q python /proc/*/cmdline 2>/dev/null || exit 1"]
-      start_period: 20s
+      test: ["CMD", "bash", "/healthcheck.sh", "8006", "/health"]
 
   chat:
     image: ${ECR_REGISTRY}/whitelotus-ai:chat-${TAG:-latest}
@@ -151,18 +271,37 @@ services:
       - RAG_SERVICE_URL=http://rag:8004
       - INTEGRATIONS_SERVICE_URL=http://integrations:8006
       - RABBIT_URL=amqp://${RABBIT_USER}:${RABBIT_PASS}@rabbitmq:5672/
+      - JSON_FORMAT=true
+      - DB_POOL_SIZE=2
+      - DB_MAX_OVERFLOW=0
+      - DB_POOL_TIMEOUT_SECONDS=5
+      - MAX_PARALLEL_STEPS=1
+      - DOCUMENT_MAP_CONCURRENCY=1
+      - MAX_ACTIVE_CHAT_GENERATIONS=2
+      - MAX_WAITING_CHAT_GENERATIONS=1
+      - CHAT_QUEUE_WAIT_SECONDS=5
+      - UVICORN_LIMIT_CONCURRENCY=12
+      - UVICORN_BACKLOG=32
+      - UVICORN_KEEPALIVE_SECONDS=5
+      - PROVIDER_HTTP_MAX_CONNECTIONS=6
+      - PROVIDER_HTTP_MAX_KEEPALIVE=3
+      - INTERNAL_HTTP_MAX_CONNECTIONS=6
+      - INTERNAL_HTTP_MAX_KEEPALIVE=3
     networks:
       - whitelotus
+    volumes:
+      - ./ops/healthcheck.sh:/healthcheck.sh:ro
+    logging: *default-logging
     restart: always
     depends_on:
       <<: *depends-infra
       rag:
-        condition: service_started
+        condition: service_healthy
       integrations:
-        condition: service_started
+        condition: service_healthy
     healthcheck:
       <<: *common-healthcheck
-      test: ["CMD-SHELL", "grep -q python /proc/*/cmdline 2>/dev/null || exit 1"]
+      test: ["CMD", "bash", "/healthcheck.sh", "8001", "/api/chat-svc/ping"]
 
   user:
     image: ${ECR_REGISTRY}/whitelotus-ai:user-${TAG:-latest}
@@ -171,66 +310,121 @@ services:
     environment:
       - POSTGRES_HOST=postgres
       - RABBIT_URL=amqp://${RABBIT_USER}:${RABBIT_PASS}@rabbitmq:5672/
+      - JSON_FORMAT=true
+      - DB_POOL_SIZE=1
+      - DB_MAX_OVERFLOW=0
+      - DB_POOL_TIMEOUT_SECONDS=5
+      - HANDLER_MAX_WORKERS=1
+      - RABBIT_PREFETCH_COUNT=1
+      - RABBIT_READY_FILE=/tmp/user-rabbit-ready
     networks:
       - whitelotus
+    mem_limit: 112m
+    mem_reservation: 72m
+    cpu_shares: 128
+    pids_limit: 48
+    logging: *default-logging
     restart: always
     depends_on: *depends-infra
     healthcheck:
-      <<: *common-healthcheck
-      test: ["CMD-SHELL", "grep -q '[p]ackage[.]app[.]main' /proc/*/cmdline 2>/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 240s
+      test: ["CMD-SHELL", "test -f /tmp/user-rabbit-ready && kill -0 1"]
 
   rest_api:
     image: ${ECR_REGISTRY}/whitelotus-ai:rest_api-${TAG:-latest}
     container_name: rest_api
     env_file: .env.prod
     environment:
+      - DOCUMENT_STORAGE_BACKEND=s3
+      - MAX_DOCUMENT_SIZE_MB=20
+      - DOCUMENT_INGEST_TIMEOUT_SECONDS=1800
+      - EXCHANGE_RAG_INGEST=wl_rag_ingest_exchange
+      - OMP_NUM_THREADS=1
+      - OPENBLAS_NUM_THREADS=1
+      - MKL_NUM_THREADS=1
+      - NUMEXPR_NUM_THREADS=1
       - CHAT_SERVICE_URL=http://chat:8001
       - SESSION_SERVICE_URL=http://session:8002
       - RAG_SERVICE_URL=http://rag:8004
       - USER_SERVICE_URL=http://user:8005
       - INTEGRATIONS_SERVICE_URL=http://integrations:8006
       - RABBIT_URL=amqp://${RABBIT_USER}:${RABBIT_PASS}@rabbitmq:5672/
+      - JSON_FORMAT=true
+      - DB_POOL_SIZE=2
+      - DB_MAX_OVERFLOW=0
+      - DB_POOL_TIMEOUT_SECONDS=5
+      - UVICORN_LIMIT_CONCURRENCY=24
+      - UVICORN_BACKLOG=64
+      - UVICORN_KEEPALIVE_SECONDS=5
+      - PROVIDER_HTTP_MAX_CONNECTIONS=4
+      - PROVIDER_HTTP_MAX_KEEPALIVE=2
+      - INTERNAL_HTTP_MAX_CONNECTIONS=6
+      - INTERNAL_HTTP_MAX_KEEPALIVE=3
     volumes:
       - ingest_staging:/data/ingest
+      - ./ops/healthcheck.sh:/healthcheck.sh:ro
     networks:
       - whitelotus
+    logging: *default-logging
     restart: always
     depends_on:
       <<: *depends-infra
       user:
         condition: service_healthy
       chat:
-        condition: service_started
+        condition: service_healthy
       session:
-        condition: service_started
+        condition: service_healthy
       rag:
-        condition: service_started
+        condition: service_healthy
       integrations:
-        condition: service_started
+        condition: service_healthy
     healthcheck:
       <<: *common-healthcheck
-      test: ["CMD-SHELL", "grep -q python /proc/*/cmdline 2>/dev/null || exit 1"]
+      test: ["CMD", "bash", "/healthcheck.sh", "8000", "/api/health"]
 
   frontend:
     image: ${ECR_REGISTRY}/whitelotus-ai:frontend-${TAG:-latest}
     container_name: frontend
-    build:
-      context: ./frontend
-      args:
-        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL}
-        NEXT_PUBLIC_DOCS_URL: ${NEXT_PUBLIC_DOCS_URL}
+    # Images always come from ECR; never build on the 2 GiB production host.
+    environment:
+      # Docker sets HOSTNAME to the container id, which makes Next's standalone
+      # server listen on the container IP only. Bind to every interface so the
+      # 127.0.0.1 probe and nginx both work.
+      - HOSTNAME=0.0.0.0
+      - PORT=3000
     networks:
       - whitelotus
+    mem_limit: 144m
+    mem_reservation: 80m
+    cpu_shares: 256
+    pids_limit: 64
+    logging: *default-logging
     restart: always
     depends_on:
-      - rest_api
+      rest_api:
+        condition: service_healthy
+    healthcheck:
+      <<: *common-healthcheck
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/ || exit 1"]
 
   docs:
     image: ${ECR_REGISTRY}/whitelotus-ai:docs-${TAG:-latest}
     container_name: docs
     networks:
       - whitelotus
+    mem_limit: 16m
+    mem_reservation: 8m
+    cpu_shares: 64
+    pids_limit: 32
+    logging: *default-logging
     restart: always
+    healthcheck:
+      <<: *common-healthcheck
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3001/ || exit 1"]
 
   nginx:
     image: nginx:1.27-alpine
@@ -244,11 +438,22 @@ services:
       - certbot_www:/var/www/certbot
     networks:
       - whitelotus
+    mem_limit: 24m
+    mem_reservation: 12m
+    cpu_shares: 128
+    pids_limit: 48
+    logging: *default-logging
     restart: always
+    healthcheck:
+      <<: *common-healthcheck
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/healthz || exit 1"]
     depends_on:
-      - frontend
-      - rest_api
-      - docs
+      frontend:
+        condition: service_healthy
+      rest_api:
+        condition: service_healthy
+      docs:
+        condition: service_healthy
 
   certbot:
     image: certbot/certbot:latest
@@ -256,4 +461,9 @@ services:
     volumes:
       - certbot_conf:/etc/letsencrypt
       - certbot_www:/var/www/certbot
+    mem_limit: 32m
+    mem_reservation: 16m
+    cpu_shares: 64
+    pids_limit: 32
+    logging: *default-logging
     entrypoint: /bin/sh -c 'trap exit TERM; while :; do certbot renew --quiet; sleep 12h & wait $${!}; done'

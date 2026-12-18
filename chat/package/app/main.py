@@ -45,10 +45,25 @@ async def lifespan(app: FastAPI):
     listener = asyncio.create_task(
         listen(exchange=settings.EXCHANGE_CHAT, queue="wl_chat_queue")
     )
+    memory_worker_stop = asyncio.Event()
+    from package.app.agent.memory_jobs import run_memory_processing_worker
+    memory_workers = [
+        asyncio.create_task(
+            run_memory_processing_worker(memory_worker_stop, index), name=f"durable-memory-worker-{index}",
+        )
+        for index in range(max(1, int(settings.MEMORY_JOB_WORKERS)))
+    ]
     logger.info("RabbitMQ listener started: exchange=%s", settings.EXCHANGE_CHAT)
 
     yield
 
+    memory_worker_stop.set()
+    try:
+        await asyncio.wait_for(asyncio.gather(*memory_workers, return_exceptions=True), timeout=10.0)
+    except asyncio.TimeoutError:
+        for worker in memory_workers:
+            worker.cancel()
+        await asyncio.gather(*memory_workers, return_exceptions=True)
     listener.cancel()
     await asyncio.gather(listener, return_exceptions=True)
     stop_health_check_loop()
@@ -93,7 +108,16 @@ def dev():
 
 
 def prod():
-    uvicorn.run("package.app.main:app", host="0.0.0.0", port=8001)
+    uvicorn.run(
+        "package.app.main:app",
+        host="0.0.0.0",
+        port=8001,
+        limit_concurrency=max(8, int(os.getenv("UVICORN_LIMIT_CONCURRENCY", "12"))),
+        backlog=max(16, int(os.getenv("UVICORN_BACKLOG", "32"))),
+        timeout_keep_alive=max(1, int(os.getenv("UVICORN_KEEPALIVE_SECONDS", "5"))),
+        access_log=True,
+        log_level=settings.LOG_LEVEL.lower(),
+    )
 
 
 if __name__ == "__main__":

@@ -207,7 +207,7 @@ def get_agent_completion_config(model: str | None = None, max_tokens: int | None
             "api_base": settings.OPENROUTER_BASE_URL,
             "extra_headers": {
                 "HTTP-Referer": "https://whitelotus.ai",
-                "X-Title": "Whitelotus AI Agent",
+                "X-Title": "Nexesis",
             },
             "max_completion_tokens": budget,
             # Route only to endpoints that support every request parameter (tools, reasoning).

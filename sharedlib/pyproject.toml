@@ -2,7 +2,7 @@
 name = "sharedlib"
 version = "0.0.0"
 requires-python = ">=3.12"
-description = "Shared library for Whitelotus AI services"
+description = "Shared library for Nexesis services"
 dependencies = [
     "tzdata>=2024.1",
     "sqlalchemy[asyncio]>=2.1.9",

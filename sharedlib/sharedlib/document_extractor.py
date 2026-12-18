@@ -210,7 +210,9 @@ def _segments_from_pages(pages: list[tuple[str, int]]) -> list[dict]:
     return [{"text": text, "metadata": {"page": page}} for text, page in pages if text]
 
 
-def _extract_pdf(raw: bytes) -> ExtractionResult:
+def _extract_pdf(
+    raw: bytes, *, include_combined_text: bool = True, include_segments: bool = True
+) -> ExtractionResult:
     reader=PdfReader(io.BytesIO(raw)); pages=[]
     for page_no,page in enumerate(reader.pages,1):
         text=_clean(page.extract_text() or "")
@@ -240,7 +242,10 @@ def _extract_pdf(raw: bytes) -> ExtractionResult:
             finally: doc.close()
     pages.sort(key=lambda x:x[1])
     if not pages: raise ValueError("PDF has no extractable text.")
-    return ExtractionResult("\n\n".join(t for t,_ in pages), [[t,n] for t,n in pages], _segments_from_pages(pages), "pdf", MIME_TYPES[".pdf"])
+    combined_text = "\n\n".join(text for text, _ in pages) if include_combined_text else ""
+    page_chunks = [[text, page_number] for text, page_number in pages]
+    segments = _segments_from_pages(pages) if include_segments else []
+    return ExtractionResult(combined_text, page_chunks, segments, "pdf", MIME_TYPES[".pdf"])
 
 
 def _extract_docx(raw: bytes) -> ExtractionResult:
@@ -501,7 +506,13 @@ def _validate_odf_mimetype(raw: bytes, ext: str) -> None:
         raise ValueError(f"File content does not match the '{ext}' extension.")
 
 
-def extract_document(raw: bytes, filename: str) -> ExtractionResult:
+def extract_document(
+    raw: bytes,
+    filename: str,
+    *,
+    include_combined_text: bool = True,
+    include_segments: bool = True,
+) -> ExtractionResult:
     ext=PurePosixPath(filename or "").suffix.casefold()
     if ext not in SUPPORTED_EXTENSIONS:
         if ext in LEGACY_BINARY_EXTENSIONS: raise ValueError(f"Legacy {ext} files are not supported. Convert to the modern format.")
@@ -510,7 +521,12 @@ def extract_document(raw: bytes, filename: str) -> ExtractionResult:
     _validate_magic(raw, ext)
     if ext in {".odt",".ods",".odp"}:
         _validate_odf_mimetype(raw, ext)
-    if ext==".pdf": return _extract_pdf(raw)
+    if ext==".pdf":
+        return _extract_pdf(
+            raw,
+            include_combined_text=include_combined_text,
+            include_segments=include_segments,
+        )
     if ext==".docx": return _extract_docx(raw)
     if ext==".xlsx": return _extract_xlsx(raw)
     if ext==".pptx": return _extract_pptx(raw)

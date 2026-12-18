@@ -1,6 +1,6 @@
 # rest_api — API Gateway
 
-Single public-facing entry point for all Whitelotus AI services.
+Single public-facing entry point for all Nexesis services.
 
 **Port:** `8000`
 

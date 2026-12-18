@@ -23,6 +23,7 @@ class AgentState(dict):
     original_question: str
     conversation_summary: str
     rolling_summary: dict[str, Any]
+    context_pack: Any
     user_memory_text: str
     pending_draft: str
     pending_confirmation: dict
@@ -81,5 +82,8 @@ class AgentState(dict):
     response_brief: str
     limit_notice: str
     loop_stop_reason: str
+    requested_mutation: bool
+    requested_operation_kinds: list[str]
     selection_payload: str
     awaiting_confirmation: list[dict[str, Any]]
+    action_results: list[dict[str, str]]

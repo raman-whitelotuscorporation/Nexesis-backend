@@ -1,6 +1,6 @@
 # sharedlib
 
-Shared Python library used by all Whitelotus AI services.
+Shared Python library used by all Nexesis services.
 
 ## Contents
 

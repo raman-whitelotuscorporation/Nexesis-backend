@@ -28,7 +28,7 @@ class IngestRequestSchema(BaseModel):
     model_config = {
         "json_schema_extra": {
             "examples": [{
-                "text": "Whitelotus AI is a self-hosted AI assistant platform...",
+                "text": "Nexesis is a self-hosted AI assistant platform...",
                 "source": "company-handbook.txt",
             }]
         }

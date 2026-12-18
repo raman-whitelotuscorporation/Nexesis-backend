@@ -91,7 +91,10 @@ def _get_model() -> TextEmbedding:
     global _embed_model
     if _embed_model is None:
         logger.info("Loading embedding model: %s", settings.EMBED_MODEL)
-        _embed_model = TextEmbedding(model_name=settings.EMBED_MODEL)
+        _embed_model = TextEmbedding(
+            model_name=settings.EMBED_MODEL,
+            threads=max(1, int(settings.MAX_THREADS)),
+        )
         logger.info("Embedding model loaded dim=%d", settings.EMBED_DIM)
     return _embed_model
 
@@ -106,7 +109,9 @@ async def _get_pool_on_owner_loop() -> asyncpg.Pool:
     global _pool
     if _pool is None:
         _pool = await asyncpg.create_pool(
-            dsn=settings.PGVECTOR_DSN, min_size=1, max_size=2,
+            dsn=settings.PGVECTOR_DSN,
+            min_size=settings.VECTOR_POOL_MIN_SIZE,
+            max_size=settings.VECTOR_POOL_MAX_SIZE,
         )
         await _init_pgvector(_pool)
     return _pool

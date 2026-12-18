@@ -1,7 +1,7 @@
 from __future__ import annotations
 import logging
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 
 from package.app.api.call_service import acall_service
 from package.app.auth.auth_bearer import JWTBearer
@@ -59,13 +59,18 @@ async def get_history(
     session_id: str,
     request: Request,
     response: Response,
+    limit: int | None = Query(None, ge=1, le=500, description="Return only the newest N messages."),
+    before_id: int | None = Query(None, ge=1, description="With limit: page backwards from this message id."),
 ) -> HistoryResponseSchema | BaseResponseSchema:
     user_id = request.state.credentials["sub"]
     tenant_id = request.state.credentials.get("tenant_id", "default")
     data = await acall_service(
         request_data={
             "method": "history_get",
-            "request": {"session_id": session_id, "user_id": user_id, "tenant_id": tenant_id},
+            "request": {
+                "session_id": session_id, "user_id": user_id, "tenant_id": tenant_id,
+                "limit": limit, "before_id": before_id,
+            },
         },
         destination=settings.EXCHANGE_SESSION,
         source=settings.EXCHANGE_REST_API,

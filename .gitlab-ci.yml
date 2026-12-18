@@ -4,7 +4,7 @@ workflow:
     - when: never
 
 stages:
-  - test
+  - validate
   - build_and_push
   - deploy
 
@@ -13,26 +13,65 @@ variables:
   AWS_ACCOUNT_ID: "926371223848"
   ECR_REGISTRY: "$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
   REPO: whitelotus-ai
-  TAG: $CI_COMMIT_SHORT_SHA
+  # All service images in one release share the full immutable commit SHA.
+  TAG: $CI_COMMIT_SHA
   NEXT_PUBLIC_API_URL: "https://54.81.1.130.nip.io"
+  NEXT_PUBLIC_DOCS_URL: "https://54.81.1.130.nip.io/docs"
   GIT_CLONE_PATH: $CI_BUILDS_DIR/$CI_CONCURRENT_ID/$CI_PROJECT_PATH
   GIT_DEPTH: 1
   DOCKER_BUILDKIT: 1
 
-# ── Test ──────────────────────────────────────────────────────────────────────
+# ── Source validation (syntax only; no test suite is run) ─────────────────────
 
-lint:
-  stage: test
+source_validate:
+  stage: validate
   tags:
     - local
   script:
-    - echo "Running lint checks..."
-    - cd rest_api  && pip install ruff --quiet && ruff check . || true
-    - cd ../user   && ruff check . || true
-    - cd ../session && ruff check . || true
-    - cd ../chat   && ruff check . || true
-    - cd ../rag    && ruff check . || true
-    - cd ../integrations && ruff check . || true
+    - |
+      python3 -m py_compile \
+        sharedlib/sharedlib/communication/listen.py \
+        sharedlib/sharedlib/communication/trigger_service.py \
+        sharedlib/sharedlib/db/database.py \
+        sharedlib/sharedlib/http_client.py \
+        sharedlib/sharedlib/logging_config.py \
+        sharedlib/sharedlib/document_extractor.py \
+        rest_api/package/app/api/rag.py \
+        rest_api/package/app/main.py \
+        rest_api/package/app/s3.py \
+        chat/package/app/db.py \
+        chat/package/app/settings.py \
+        chat/package/app/main.py \
+        chat/package/app/handlers/chat_handlers.py \
+        integrations/package/app/main.py \
+        rag/package/app/main.py \
+        rag/package/app/db.py \
+        rag/package/app/settings.py \
+        rag/package/app/storage.py \
+        rag/package/app/handlers/rag_ingest_file.py \
+        rag/package/app/managers/ingest.py \
+        rag/package/app/managers/vector_store.py \
+        session/package/app/db.py \
+        user/package/app/db.py
+    - python3 -c "import tomllib; tomllib.loads(open('rag/uv.lock', 'rb').read().decode())"
+    # `bash -n a b c` only syntax-checks the FIRST file, so check each one.
+    - |
+      for f in ops/configure-host.sh ops/install-cloudwatch-agent.sh ops/create-cloudwatch-alarms.sh \
+               ops/deploy_prod.sh ops/preflight.sh ops/healthcheck.sh; do
+        bash -n "$f"
+      done
+    - test -s ops/rabbitmq.conf
+    # Render the production compose file; a typo here would otherwise fail on the server.
+    - |
+      if docker compose version >/dev/null 2>&1; then
+        # .env.prod only exists on the server; compose requires the file to exist.
+        touch .env.prod
+        rc=0
+        ECR_REGISTRY=x TAG=x RABBIT_USER=x RABBIT_PASS=x POSTGRES_USER=x POSTGRES_PASSWORD=x POSTGRES_DB=x \
+          docker compose --env-file /dev/null -f docker-compose.prod.yaml config -q || rc=$?
+        rm -f .env.prod
+        exit "$rc"
+      fi
   only:
     - main
 
@@ -135,6 +174,7 @@ build_frontend:
   script:
     - docker buildx build --platform linux/amd64
       --build-arg NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
+      --build-arg NEXT_PUBLIC_DOCS_URL=$NEXT_PUBLIC_DOCS_URL
       -f frontend/Dockerfile
       -t $ECR_REGISTRY/$REPO:frontend-$TAG
       -t $ECR_REGISTRY/$REPO:frontend-latest
@@ -156,29 +196,32 @@ build_docs:
   needs: [build_integrations]
 
 # ── Deploy ────────────────────────────────────────────────────────────────────
-
+# ops/deploy_prod.sh does the real work: pre-flight checks, staged start-up with
+# per-service health gates, end-to-end smoke test through nginx and automatic rollback.
 deploy:
   stage: deploy
   tags:
     - local
+  resource_group: production        # never run two deployments at once
+  timeout: 35m
+  interruptible: false              # do not cancel a rollout half-way
+  variables:
+    SSH_OPTS: "-o StrictHostKeyChecking=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=40"
   before_script:
     - eval $(ssh-agent -s)
     - chmod 400 "$EC2_SSH_KEY"
     - ssh-add "$EC2_SSH_KEY"
     - mkdir -p ~/.ssh
-    - ssh-keyscan -H $EC2_HOST >> ~/.ssh/known_hosts
+    - ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
   script:
-    - |
-      ssh ubuntu@$EC2_HOST "
-        cd ~/app &&
-        aws ecr get-login-password --region $AWS_REGION \
-          | docker login --username AWS --password-stdin $ECR_REGISTRY &&
-        ECR_REGISTRY=$ECR_REGISTRY TAG=latest \
-          docker compose -f docker-compose.prod.yaml pull &&
-        ECR_REGISTRY=$ECR_REGISTRY TAG=latest \
-          docker compose -f docker-compose.prod.yaml up -d --remove-orphans &&
-        docker image prune -f
-      "
+    # Prepare the upload target. The ops directory may have been created by an earlier
+    # root-run deployment, and Docker creates a DIRECTORY for a missing bind-mount
+    # source (rabbitmq.conf), which would make the scp below fail.
+    - ssh $SSH_OPTS ubuntu@"$EC2_HOST" "sudo mkdir -p /home/ubuntu/app/ops /home/ubuntu/app/nginx && sudo chown ubuntu:ubuntu /home/ubuntu/app/ops /home/ubuntu/app/nginx && sudo chmod 0755 /home/ubuntu/app/ops && { [ ! -d /home/ubuntu/app/ops/rabbitmq.conf ] || sudo rm -rf /home/ubuntu/app/ops/rabbitmq.conf; } && test -w /home/ubuntu/app/ops"
+    - scp $SSH_OPTS docker-compose.prod.yaml ubuntu@"$EC2_HOST":~/app/docker-compose.prod.yaml
+    - scp $SSH_OPTS nginx/nginx.conf ubuntu@"$EC2_HOST":~/app/nginx/nginx.conf
+    - scp $SSH_OPTS ops/deploy_prod.sh ops/preflight.sh ops/healthcheck.sh ops/rabbitmq.conf ops/configure-host.sh ops/install-cloudwatch-agent.sh ops/create-cloudwatch-alarms.sh ops/cloudwatch-agent.json ubuntu@"$EC2_HOST":~/app/ops/
+    - ssh $SSH_OPTS ubuntu@"$EC2_HOST" "cd ~/app && chmod +x ops/*.sh && chmod 0644 ops/rabbitmq.conf && ECR_REGISTRY='$ECR_REGISTRY' TAG='$TAG' AWS_REGION='$AWS_REGION' bash ops/deploy_prod.sh"
   only:
     - main
   needs:

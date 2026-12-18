@@ -55,12 +55,27 @@ app.include_router(mcp_router, tags=["mcp"])
 app.include_router(oauth_router, tags=["oauth"])
 
 
+@app.get("/health", include_in_schema=False)
+async def health():
+    """Unauthenticated liveness/readiness endpoint for Compose and deployment."""
+    return {"status": "ok", "service": "integrations"}
+
+
 def dev():
     uvicorn.run("package.app.main:app", host="0.0.0.0", port=8006, reload=True)
 
 
 def prod():
-    uvicorn.run("package.app.main:app", host="0.0.0.0", port=8006)
+    uvicorn.run(
+        "package.app.main:app",
+        host="0.0.0.0",
+        port=8006,
+        limit_concurrency=max(8, int(os.getenv("UVICORN_LIMIT_CONCURRENCY", "12"))),
+        backlog=max(16, int(os.getenv("UVICORN_BACKLOG", "32"))),
+        timeout_keep_alive=max(1, int(os.getenv("UVICORN_KEEPALIVE_SECONDS", "5"))),
+        access_log=True,
+        log_level=settings.LOG_LEVEL.lower(),
+    )
 
 
 if __name__ == "__main__":

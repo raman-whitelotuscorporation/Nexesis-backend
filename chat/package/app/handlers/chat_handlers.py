@@ -11,11 +11,14 @@ import json
 import logging
 import hmac
 import asyncio
+import time
+import uuid
 from datetime import datetime, timezone
 from typing import Any, AsyncGenerator
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.background import BackgroundTask
 
 from package.app.handlers.internal.dispatch import internal_dispatch, internal_dispatch_call
 from package.app.handlers.plugins.plugin_health import plugin_health, tool_schemas
@@ -34,19 +37,49 @@ from sqlalchemy import select
 
 logger = logging.getLogger(__name__)
 
-# Keep strong references to short-lived post-response tasks until they complete.
-_background_summary_tasks: set[asyncio.Task] = set()
+
+class _ChatGenerationGate:
+    """Bound active agent generations and the number of queued turns."""
+
+    def __init__(self, active_limit: int, waiting_limit: int, wait_seconds: float):
+        self.active_limit = active_limit
+        self.waiting_limit = waiting_limit
+        self.wait_seconds = wait_seconds
+        self.active = 0
+        self.waiting = 0
+        self.condition = asyncio.Condition()
+
+    async def acquire(self) -> bool:
+        async with self.condition:
+            if self.active < self.active_limit:
+                self.active += 1
+                return True
+            if self.waiting >= self.waiting_limit:
+                return False
+            self.waiting += 1
+            try:
+                await asyncio.wait_for(
+                    self.condition.wait_for(lambda: self.active < self.active_limit),
+                    timeout=self.wait_seconds,
+                )
+                self.active += 1
+                return True
+            except asyncio.TimeoutError:
+                return False
+            finally:
+                self.waiting -= 1
+
+    async def release(self) -> None:
+        async with self.condition:
+            self.active = max(0, self.active - 1)
+            self.condition.notify(1)
 
 
-def _schedule_conversation_summary(session_id: str, tenant_id: str, user_id: str) -> None:
-    async def _run() -> None:
-        from package.app.agent.conversation_summary import summarize_session_after_response
-        await summarize_session_after_response(session_id, tenant_id, user_id)
-
-    task = asyncio.create_task(_run(), name="conversation-summary")
-    _background_summary_tasks.add(task)
-    task.add_done_callback(_background_summary_tasks.discard)
-
+_CHAT_GENERATION_GATE = _ChatGenerationGate(
+    settings.MAX_ACTIVE_CHAT_GENERATIONS,
+    settings.MAX_WAITING_CHAT_GENERATIONS,
+    settings.CHAT_QUEUE_WAIT_SECONDS,
+)
 
 router = APIRouter()
 
@@ -92,6 +125,10 @@ async def _sse_stream(
     from package.app.agent.agent import stream_agent_response
     import asyncio
 
+    generation_started = time.perf_counter()
+    turn_key = uuid.uuid4().hex
+    first_output_ms: int | None = None
+    event_count = 0
     agent_message, action, inferred_display = _parse_action_message(message)
     visible_user_message = (display_message or inferred_display or message).strip()
     if not visible_user_message:
@@ -141,6 +178,8 @@ async def _sse_stream(
     structured_assistant: dict[str, Any] | None = None
     collected_sources: list[dict[str, Any]] = []
     error_text: str | None = None
+    approvals: list[dict[str, Any]] = []
+    decisions: dict[str, str] = {}
     done_seen = False
     done_data: dict[str, Any] = {}
 
@@ -161,6 +200,7 @@ async def _sse_stream(
                     timezone_name=timezone_name,
                     timezone_source=timezone_source,
                     timezone_confirmed=timezone_confirmed,
+                    turn_key=turn_key,
                 ):
                     await queue.put(event)
         except Exception as exc:
@@ -170,38 +210,53 @@ async def _sse_stream(
         finally:
             await queue.put(None)
 
-    def _persist_assistant() -> None:
+    def _persist_assistant() -> bool:
+        """Persist the visible answer and its memory job in one DB transaction."""
+        post_turn_job = {
+            "turn_key": turn_key,
+            "turn_failed": bool(error_text or not done_seen),
+            "turn_completed": bool(done_seen and not error_text),
+            "user_message": visible_user_message,
+        }
         try:
             if structured_assistant:
-                save_assistant_message_sync(
+                return bool(save_assistant_message_sync(
                     session_id,
                     structured_assistant["content"],
                     message_type="document_selector",
                     data=structured_assistant["data"],
                     user_id=user_id,
                     tenant_id=tenant_id,
-                )
-            elif visible_text:
+                    post_turn_job=post_turn_job,
+                ))
+            if visible_text:
                 history_data: dict[str, Any] = {
                     "intent": done_data.get("intent", ""),
                     "document_ids": done_data.get("document_ids", []),
                 }
                 if collected_sources:
                     history_data["sources"] = collected_sources
-                save_assistant_message_sync(
+                if approvals:
+                    history_data["approvals"] = approvals
+                if decisions:
+                    history_data["decisions"] = decisions
+                return bool(save_assistant_message_sync(
                     session_id,
                     "".join(visible_text),
                     message_type="text",
                     data=history_data if any(history_data.values()) else None,
                     user_id=user_id,
                     tenant_id=tenant_id,
-                )
-            elif error_text:
-                save_assistant_message_sync(
+                    post_turn_job=post_turn_job,
+                ))
+            if error_text:
+                return bool(save_assistant_message_sync(
                     session_id, error_text, user_id=user_id, tenant_id=tenant_id,
-                )
+                    post_turn_job=post_turn_job,
+                ))
         except Exception as exc:
-            logger.warning("SSE save failed session=%s: %s", session_id, exc)
+            logger.warning("SSE save failed session=%s error_type=%s", session_id, type(exc).__name__)
+        return False
 
     queue: asyncio.Queue = asyncio.Queue(maxsize=64)
     task = asyncio.create_task(pump(queue))
@@ -219,6 +274,7 @@ async def _sse_stream(
 
             if event is None:
                 break
+            event_count += 1
 
             event_type = str(event.get("type") or "token")
             payload = event.get("data") or {}
@@ -226,6 +282,8 @@ async def _sse_stream(
             if event_type == "token":
                 text = str(payload.get("text") or "")
                 if text:
+                    if first_output_ms is None:
+                        first_output_ms = int((time.perf_counter() - generation_started) * 1000)
                     visible_text.append(text)
                     yield _sse_event("token", {"text": text})
             elif event_type == "replace":
@@ -233,6 +291,8 @@ async def _sse_stream(
                 # the user now sees so follow-ups read the verified text.
                 final_text = str(payload.get("text") or "")
                 if final_text:
+                    if first_output_ms is None:
+                        first_output_ms = int((time.perf_counter() - generation_started) * 1000)
                     visible_text[:] = [final_text]
                     yield _sse_event("replace", {"text": final_text})
             elif event_type == "status":
@@ -244,6 +304,8 @@ async def _sse_stream(
                 operation = str(payload.get("operation") or "document_summary")
                 action_label = str(payload.get("action_label") or "Continue")
                 multi_select = bool(payload.get("multi_select"))
+                if first_output_ms is None:
+                    first_output_ms = int((time.perf_counter() - generation_started) * 1000)
                 structured_assistant = {
                     "type": "document_selector",
                     "content": selector_prompt,
@@ -259,6 +321,12 @@ async def _sse_stream(
             elif event_type == "error":
                 error_text = str(payload.get("message") or "Something went wrong.")
                 yield _sse_event("error", {"message": error_text})
+            elif event_type == "approval_required":
+                approvals = list(payload.get("items") or [])
+                yield _sse_event("approval_required", {"items": approvals})
+            elif event_type == "approval_result":
+                decisions.update({str(i["action_id"]): str(i["state"]) for i in payload.get("items") or []})
+                yield _sse_event("approval_result", {"decisions": decisions})
             elif event_type == "activity":
                 yield _sse_event("activity", payload)
             elif event_type == "source_discovered":
@@ -297,17 +365,22 @@ async def _sse_stream(
         # a second cancellation cannot interrupt the write.
         persisted = False
         try:
-            await asyncio.shield(asyncio.to_thread(_persist_assistant))
-            persisted = bool(structured_assistant or visible_text)
+            persisted = bool(await asyncio.shield(asyncio.to_thread(_persist_assistant)))
         except Exception:
             logger.warning("SSE save scheduling failed session=%s", session_id)
-        # Run after the done event and after the assistant message is durable. This
-        # task never delays the SSE response and does not add/change any event type.
-        if done_seen and persisted and user_id and tenant_id:
-            try:
-                _schedule_conversation_summary(session_id, tenant_id, user_id)
-            except Exception as exc:
-                logger.warning("conversation_summary_schedule_failed error_type=%s", type(exc).__name__)
+        if (structured_assistant or visible_text or error_text) and not persisted:
+            logger.warning("chat_post_turn_job_not_persisted session=%s", session_id)
+        logger.info(
+            "chat_generation_finished session_id=%s duration_ms=%d first_output_ms=%s "
+            "event_count=%d output_chars=%d done=%s failed=%s",
+            session_id,
+            int((time.perf_counter() - generation_started) * 1000),
+            first_output_ms if first_output_ms is not None else "unavailable",
+            event_count,
+            sum(len(part) for part in visible_text),
+            done_seen,
+            bool(error_text),
+        )
 
 
 
@@ -334,19 +407,48 @@ async def chat_stream_sse(request: Request):
     if not session_id or not message:
         return JSONResponse(status_code=400, content={"message": "Missing session_id or message"})
 
-    return StreamingResponse(
-        _sse_stream(
-            session_id, message, user_id, user_role=user_role, tenant_id=tenant_id,
-            display_message=display_message, timezone_name=timezone_name,
-            timezone_source=timezone_source, timezone_confirmed=timezone_confirmed,
-        ),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache, no-transform",
-            "X-Accel-Buffering": "no",
-            "Connection": "keep-alive",
-        },
-    )
+    if not await _CHAT_GENERATION_GATE.acquire():
+        return JSONResponse(
+            status_code=503,
+            headers={"Retry-After": "5"},
+            content={"message": "Chat capacity is currently full. Please retry shortly."},
+        )
+
+    released = False
+
+    async def release_once() -> None:
+        nonlocal released
+        if not released:
+            released = True
+            await _CHAT_GENERATION_GATE.release()
+
+    async def gated_stream():
+        try:
+            async for chunk in _sse_stream(
+                session_id, message, user_id, user_role=user_role, tenant_id=tenant_id,
+                display_message=display_message, timezone_name=timezone_name,
+                timezone_source=timezone_source, timezone_confirmed=timezone_confirmed,
+            ):
+                yield chunk
+        finally:
+            # Also release on a client disconnect/cancelled SSE iterator.
+            await release_once()
+
+    try:
+        return StreamingResponse(
+            gated_stream(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache, no-transform",
+                "X-Accel-Buffering": "no",
+                "Connection": "keep-alive",
+            },
+            # Covers failures before the body iterator is entered.
+            background=BackgroundTask(release_once),
+        )
+    except Exception:
+        await release_once()
+        raise
 
 
 router.add_api_route("/ping", lambda: {"pong": True}, methods=["GET"])

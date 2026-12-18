@@ -64,7 +64,7 @@ class PluginHealth:
 
 class PluginRegistry:
     """
-    Central registry for all Whitelotus AI plugins.
+    Central registry for all Nexesis plugins.
 
     Usage:
         registry = PluginRegistry()

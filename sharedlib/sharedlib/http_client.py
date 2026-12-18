@@ -11,6 +11,7 @@ import asyncio
 import contextvars
 import http.cookiejar
 import logging
+import os
 import threading
 import weakref
 from contextlib import asynccontextmanager, contextmanager
@@ -18,6 +19,23 @@ from contextlib import asynccontextmanager, contextmanager
 import httpx
 
 logger = logging.getLogger(__name__)
+
+
+def _env_int(name: str, default: int, minimum: int = 1) -> int:
+    try:
+        return max(minimum, int(os.getenv(name, str(default))))
+    except (TypeError, ValueError):
+        return default
+
+
+_PROVIDER_MAX_CONNECTIONS = _env_int("PROVIDER_HTTP_MAX_CONNECTIONS", 8)
+_PROVIDER_MAX_KEEPALIVE = min(
+    _PROVIDER_MAX_CONNECTIONS, _env_int("PROVIDER_HTTP_MAX_KEEPALIVE", 4)
+)
+_INTERNAL_MAX_CONNECTIONS = _env_int("INTERNAL_HTTP_MAX_CONNECTIONS", 8)
+_INTERNAL_MAX_KEEPALIVE = min(
+    _INTERNAL_MAX_CONNECTIONS, _env_int("INTERNAL_HTTP_MAX_KEEPALIVE", 4)
+)
 
 
 def _disable_cookie_storage(client: httpx.AsyncClient) -> None:
@@ -339,42 +357,42 @@ async def close_all() -> None:
 # retain capacity for the pagination/concurrent fetch patterns already in use.
 TEAMS_CLIENT = HTTPClientManager(
     base_url="https://graph.microsoft.com/v1.0",
-    max_connections=20,
-    max_keepalive=10,
+    max_connections=_PROVIDER_MAX_CONNECTIONS,
+    max_keepalive=_PROVIDER_MAX_KEEPALIVE,
     keepalive_expiry=15.0,
     timeout=15.0,
 )
 JIRA_CLIENT = HTTPClientManager(
-    max_connections=20,
-    max_keepalive=10,
+    max_connections=_PROVIDER_MAX_CONNECTIONS,
+    max_keepalive=_PROVIDER_MAX_KEEPALIVE,
     keepalive_expiry=15.0,
     timeout=15.0,
 )
 SLACK_CLIENT = HTTPClientManager(
     base_url="https://slack.com/api",
-    max_connections=20,
-    max_keepalive=10,
+    max_connections=_PROVIDER_MAX_CONNECTIONS,
+    max_keepalive=_PROVIDER_MAX_KEEPALIVE,
     keepalive_expiry=15.0,
     timeout=15.0,
 )
 GMAIL_CLIENT = HTTPClientManager(
     base_url="https://www.googleapis.com",
-    max_connections=50,
-    max_keepalive=20,
+    max_connections=_PROVIDER_MAX_CONNECTIONS,
+    max_keepalive=_PROVIDER_MAX_KEEPALIVE,
     keepalive_expiry=15.0,
     timeout=15.0,
 )
 GOOGLE_DRIVE_CLIENT = HTTPClientManager(
     base_url="https://www.googleapis.com",
-    max_connections=50,
-    max_keepalive=20,
+    max_connections=_PROVIDER_MAX_CONNECTIONS,
+    max_keepalive=_PROVIDER_MAX_KEEPALIVE,
     keepalive_expiry=15.0,
     timeout=15.0,
 )
 GOOGLE_CAL_CLIENT = HTTPClientManager(
     base_url="https://www.googleapis.com",
-    max_connections=50,
-    max_keepalive=20,
+    max_connections=_PROVIDER_MAX_CONNECTIONS,
+    max_keepalive=_PROVIDER_MAX_KEEPALIVE,
     keepalive_expiry=15.0,
     timeout=15.0,
 )
@@ -382,11 +400,17 @@ GOOGLE_CAL_CLIENT = HTTPClientManager(
 # Internal service hops use Uvicorn's 5-second default keep-alive timeout.
 # Expiry is kept below it so stale idle sockets are retired first.
 INTEGRATIONS_CLIENT = HTTPClientManager(
-    max_connections=20, max_keepalive=10, keepalive_expiry=4.0, timeout=15.0
+    max_connections=_INTERNAL_MAX_CONNECTIONS,
+    max_keepalive=_INTERNAL_MAX_KEEPALIVE,
+    keepalive_expiry=4.0, timeout=15.0
 )
 CHAT_CLIENT = HTTPClientManager(
-    max_connections=20, max_keepalive=10, keepalive_expiry=4.0, timeout=15.0
+    max_connections=_INTERNAL_MAX_CONNECTIONS,
+    max_keepalive=_INTERNAL_MAX_KEEPALIVE,
+    keepalive_expiry=4.0, timeout=15.0
 )
 INTERNAL_CLIENT = HTTPClientManager(
-    max_connections=20, max_keepalive=10, keepalive_expiry=4.0, timeout=15.0
+    max_connections=_INTERNAL_MAX_CONNECTIONS,
+    max_keepalive=_INTERNAL_MAX_KEEPALIVE,
+    keepalive_expiry=4.0, timeout=15.0
 )

@@ -11,7 +11,7 @@ from .organizations import organization_router
 from .chat    import chat_router
 from .session import session_router
 from .memory import memory_router
-from .rag     import rag_router
+from .rag     import rag_router, document_file_router
 from .proxy   import proxy_router
 
 __all__ = [
@@ -24,5 +24,6 @@ __all__ = [
     "session_router",
     "memory_router",
     "rag_router",
+    "document_file_router",
     "proxy_router",
 ]

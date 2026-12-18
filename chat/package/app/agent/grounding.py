@@ -359,3 +359,84 @@ def target_label(arguments: dict[str, Any], capability: Capability | None, rows:
             if value is not None and str(value).strip():
                 return " ".join(str(value).split())[:160]
     return ""
+
+
+def confirmation_summary(
+    arguments: dict[str, Any], capability: Capability | None, rows: Iterable[dict[str, Any]],
+) -> str:
+    """Build a concise, safe description of a staged mutation from live metadata.
+
+    Only semantic display fields, explicitly reviewable parameters, and a
+    capability-grounded target label are shown. Descriptions, message bodies,
+    credentials, and opaque identifiers are never copied into the prompt.
+    """
+    if capability is None:
+        return "The requested change"
+
+    operation = str(capability.operation_kind or "").strip().lower()
+    operation_labels = {"create": "Create", "update": "Update", "delete": "Delete"}
+    verb = operation_labels.get(operation, "Perform")
+
+    resource = str(capability.operation_resource or "").strip()
+    if resource:
+        plugin_prefix = re.sub(r"[^a-z0-9]+", "_", str(capability.plugin or "").casefold()).strip("_")
+        if plugin_prefix and resource.casefold().startswith(plugin_prefix + "_"):
+            resource = resource[len(plugin_prefix) + 1:]
+        resource_label = re.sub(r"[_-]+", " ", resource).strip()
+    else:
+        resource_label = ""
+    subject = f"{resource_label}" if resource_label else "requested change"
+
+    details: list[str] = []
+    matched_target = target_label(arguments, capability, rows)
+    if matched_target:
+        details.append(f'“{matched_target[:120]}”')
+
+    safe_semantic_names = {
+        "summary", "title", "subject", "name", "filename", "file_name",
+        "event_title", "task_name", "label",
+    }
+    temporal_names = {"start", "start_time", "start_date", "end", "end_time", "end_date", "date"}
+    explicit_reviewable = set(capability.reviewable_result_params or ())
+    sensitive = set(capability.sensitive_params or ())
+
+    for name, raw_value in (arguments or {}).items():
+        key = str(name).casefold()
+        if key in sensitive and name not in explicit_reviewable:
+            continue
+        schema = (capability.parameters or {}).get(name)
+        schema = schema if isinstance(schema, dict) else {}
+        is_semantic = key in safe_semantic_names
+        is_temporal = key in temporal_names or str(schema.get("format") or "").casefold() in {"date", "date-time", "datetime"}
+        is_reviewable = name in explicit_reviewable
+        if not (is_semantic or is_temporal or is_reviewable):
+            continue
+        if raw_value is None or isinstance(raw_value, (dict, bool)):
+            continue
+        if isinstance(raw_value, (list, tuple, set)):
+            values = [str(value).strip() for value in list(raw_value)[:3] if value is not None and not isinstance(value, (dict, list, tuple, set))]
+            value_text = ", ".join(values)
+        else:
+            value_text = " ".join(str(raw_value).split())
+        if not value_text or len(value_text) > 120:
+            continue
+        if is_semantic:
+            if matched_target and value_text.casefold() == matched_target.casefold():
+                continue
+            details.insert(0, f'“{value_text}”')
+        else:
+            label = (
+                "starts" if key in {"start", "start_time", "start_date"}
+                else "ends" if key in {"end", "end_time", "end_date"}
+                else "date" if key == "date"
+                else re.sub(r"[_-]+", " ", str(name)).strip()
+            )
+            details.append(f"{label}: {value_text}")
+        if len(details) >= 4:
+            break
+
+    # Avoid repeating a semantic title when it is also available as a typed
+    # target label, and keep the approval prompt short for token efficiency.
+    details = list(dict.fromkeys(details))[:3]
+    suffix = f" {', '.join(details)}" if details else ""
+    return f"{verb} {subject}{suffix}".strip()

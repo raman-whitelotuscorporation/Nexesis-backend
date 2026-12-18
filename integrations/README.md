@@ -1,6 +1,6 @@
 # integrations — Integrations Service
 
-External tool integrations for the Whitelotus AI plugin system.
+External tool integrations for the Nexesis plugin system.
 All responses are Redis-cached (default TTL: 60s).
 
 **Port:** `8006`

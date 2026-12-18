@@ -106,7 +106,7 @@ services:
     depends_on: *depends-infra
     healthcheck:
       <<: *common-healthcheck
-      test: ["CMD-SHELL", "grep -q python /proc/*/cmdline 2>/dev/null || exit 1"]
+      test: ["CMD-SHELL", "test -f /tmp/session-migrations-complete && kill -0 1"]
 
   rag:
     build:
@@ -119,6 +119,7 @@ services:
     user: "0:0"
     env_file: .env
     environment:
+      - DOCUMENT_STORAGE_BACKEND=postgres
       - POSTGRES_HOST=postgres
       - PGVECTOR_DSN=postgresql://postgres:postgres@postgres:5432/whitelotus
       - RABBIT_URL=amqp://guest:guest@rabbitmq:5672/
@@ -230,6 +231,24 @@ services:
       - whitelotus
     restart: always
 
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        - NEXT_PUBLIC_API_URL=http://localhost:8000
+        - NEXT_PUBLIC_DOCS_URL=http://localhost:3001
+    image: whitelotus_frontend:local
+    container_name: frontend
+    ports:
+      - "3000:3000"
+    networks:
+      - whitelotus
+    restart: always
+    depends_on:
+      rest_api:
+        condition: service_started
+
   rest_api:
     build:
       context: .
@@ -240,6 +259,7 @@ services:
     container_name: rest_api
     env_file: .env
     environment:
+      - DOCUMENT_STORAGE_BACKEND=postgres
       - CHAT_SERVICE_URL=http://chat:8001
       - SESSION_SERVICE_URL=http://session:8002
       - RAG_SERVICE_URL=http://rag:8004
@@ -265,7 +285,7 @@ services:
       chat:
         condition: service_started
       session:
-        condition: service_started
+        condition: service_healthy
       rag:
         condition: service_started
       integrations:

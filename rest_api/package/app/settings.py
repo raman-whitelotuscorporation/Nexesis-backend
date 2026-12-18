@@ -36,6 +36,7 @@ class settings:
     EXCHANGE_SESSION      = "wl_session_exchange"
     EXCHANGE_CHAT         = "wl_chat_exchange"
     EXCHANGE_RAG          = "wl_rag_exchange"
+    EXCHANGE_RAG_INGEST   = os.getenv("EXCHANGE_RAG_INGEST", "wl_rag_ingest_exchange")
     EXCHANGE_INTEGRATIONS = "wl_integrations_exchange"
 
     # Internal service URLs
@@ -55,7 +56,9 @@ class settings:
     REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
     OTP_EXPIRE_MINUTES = env_int("OTP_EXPIRE_MINUTES", 10)
     INGEST_STAGING_ROOT = os.getenv("INGEST_STAGING_ROOT", "/data/ingest")
+    DOCUMENT_STORAGE_BACKEND = os.getenv("DOCUMENT_STORAGE_BACKEND", "postgres").strip().lower()
     MAX_DOCUMENT_SIZE_MB = env_int("MAX_DOCUMENT_SIZE_MB", 20)
+    DOCUMENT_INGEST_TIMEOUT_SECONDS = env_int("DOCUMENT_INGEST_TIMEOUT_SECONDS", 600)
     EXTRACT_INCLUDE_HIDDEN_XLSX_SHEETS = env_bool("EXTRACT_INCLUDE_HIDDEN_XLSX_SHEETS", False)
 
     # Sentry

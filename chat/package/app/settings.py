@@ -56,6 +56,17 @@ class settings:
     PLANNER_MODEL = os.getenv("PLANNER_MODEL", "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b"
     # Tried exactly once when the primary agent model fails. Empty disables the fallback.
     PLANNER_FALLBACK_MODEL = os.getenv("PLANNER_FALLBACK_MODEL", "").strip()
+    # Tried once when the answer model fails BEFORE it streamed any text (so the user
+    # never sees duplicated output). Empty disables the fallback.
+    RESPOND_FALLBACK_MODEL = os.getenv("RESPOND_FALLBACK_MODEL", "").strip()
+    # Log provider-reported token usage (prompt / completion / cached) per LLM call and
+    # per agent turn. Metadata only: never prompt or answer text.
+    LLM_USAGE_LOG_ENABLED = env_bool("LLM_USAGE_LOG_ENABLED", True)
+    # Mark the stable prompt prefix (system prompt + history) with cache_control
+    # breakpoints. Only enable for providers/models that support them (for example
+    # Anthropic models via OpenRouter); providers with automatic prefix caching
+    # need no markers.
+    PROMPT_CACHE_CONTROL_ENABLED = env_bool("PROMPT_CACHE_CONTROL_ENABLED", False)
     OPENROUTER_BASE_URL   = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
     MAX_TOKENS             = int(os.getenv("MAX_TOKENS", "2048"))
     # Grounded answers over tool/document evidence should be low-variance.
@@ -94,21 +105,134 @@ class settings:
     # Model context window in tokens. Used to derive MAX_CONTEXT_BUDGET.
     # Default 4096 supports the tool/general_qa paths with MT=1200 and the
     # fixed SYSTEM_PROMPT + P0/P1 overhead reserve (startup minimum 3301).
-    # Source modules are dynamic and are checked at invocation by _fit_to_budget.
+    # Per-turn prompt size is bounded by agent/context_budget.py (token-budgeted history
+    # plus fit_messages_to_budget() inside the agent loop).
     # Set to the actual model context window for large-context providers,
     # e.g. CONTEXT_WINDOW=131072 for Nemotron 550B on OpenRouter.
     CONTEXT_WINDOW = int(os.getenv("CONTEXT_WINDOW", "131072"))
+    # Per-model windows. The planner and the answer model can differ (for example a
+    # 131k planner with a 32k answer model). 0/unset means "same as CONTEXT_WINDOW".
+    # The shared conversation context is sized for the SMALLER of the two.
+    PLANNER_CONTEXT_WINDOW_OVERRIDE = max(0, int(os.getenv("PLANNER_CONTEXT_WINDOW", "0") or 0))
+    RESPOND_CONTEXT_WINDOW_OVERRIDE = max(0, int(os.getenv("RESPOND_CONTEXT_WINDOW", "0") or 0))
+    PLANNER_CONTEXT_WINDOW = PLANNER_CONTEXT_WINDOW_OVERRIDE or CONTEXT_WINDOW  # resolved at import (validation/logs)
+    RESPOND_CONTEXT_WINDOW = RESPOND_CONTEXT_WINDOW_OVERRIDE or CONTEXT_WINDOW
+    # ── Token-budgeted conversation context (agent/context_budget.py) ─────────
+    # History is sent as real chat messages, newest first, until this budget is
+    # spent. The budget is min(cap, fraction of the model window minus reserves).
+    CONTEXT_HISTORY_MAX_TOKENS = max(1000, env_int("CONTEXT_HISTORY_MAX_TOKENS", 24000))
+    CONTEXT_INPUT_FRACTION = min(0.9, max(0.1, env_float("CONTEXT_INPUT_FRACTION", 0.55)))
+    # Reserve for system prompt, tool schemas and the current turn's tool results.
+    CONTEXT_OVERHEAD_TOKENS = max(500, env_int("CONTEXT_OVERHEAD_TOKENS", 8000))
+    # The newest N messages are never clipped; older ones are head+tail clipped.
+    CONTEXT_RECENT_VERBATIM_MESSAGES = max(2, env_int("CONTEXT_RECENT_VERBATIM_MESSAGES", 6))
+    CONTEXT_OLDER_MESSAGE_MAX_TOKENS = max(100, env_int("CONTEXT_OLDER_MESSAGE_MAX_TOKENS", 1500))
+    # Shares of the history budget reserved for the summary and retrieved turns.
+    CONTEXT_SUMMARY_SHARE = min(0.5, max(0.05, env_float("CONTEXT_SUMMARY_SHARE", 0.15)))
+    CONTEXT_RETRIEVED_SHARE = min(0.5, max(0.0, env_float("CONTEXT_RETRIEVED_SHARE", 0.15)))
+    # Hard ceiling on the whole prompt inside one agent turn (fraction of window,
+    # minus the completion budget). Oldest tool results are compacted to fit.
+    CONTEXT_INTURN_MAX_FRACTION = min(0.95, max(0.3, env_float("CONTEXT_INTURN_MAX_FRACTION", 0.85)))
+    # Rows loaded from the database per turn; the token budget decides what is used.
+    HISTORY_LOAD_MESSAGES = max(10, env_int("HISTORY_LOAD_MESSAGES", 300))
+    # Semantic retrieval over older turns of the same conversation.
+    MESSAGE_INDEX_ENABLED = env_bool("MESSAGE_INDEX_ENABLED", True)
+    CONTEXT_RETRIEVAL_ENABLED = env_bool("CONTEXT_RETRIEVAL_ENABLED", True)
+    CONTEXT_RETRIEVAL_TOP_K = min(20, max(1, env_int("CONTEXT_RETRIEVAL_TOP_K", 6)))
+    CONTEXT_RETRIEVAL_MIN_SIMILARITY = min(0.95, max(0.0, env_float("CONTEXT_RETRIEVAL_MIN_SIMILARITY", 0.30)))
+    CONTEXT_RETRIEVAL_TIMEOUT_SECONDS = min(5.0, max(0.2, env_float("CONTEXT_RETRIEVAL_TIMEOUT_SECONDS", 2.5)))
+    # Short or elliptical messages ("and the budget?") embed poorly on their own, so
+    # the retrieval query is extended with the previous user message(s). Length-based
+    # only (no language-specific rules).
+    CONTEXT_RETRIEVAL_SHORT_QUERY_CHARS = max(0, env_int("CONTEXT_RETRIEVAL_SHORT_QUERY_CHARS", 80))
+    # Also search the user's OTHER conversations (cross-chat recall). Off by default:
+    # only conversations that were active after the index existed are searchable.
+    CONTEXT_RETRIEVAL_CROSS_SESSION = env_bool("CONTEXT_RETRIEVAL_CROSS_SESSION", False)
+    # True: users who turned memory off are neither indexed nor searched.
+    MESSAGE_INDEX_HONORS_MEMORY_OPTOUT = env_bool("MESSAGE_INDEX_HONORS_MEMORY_OPTOUT", True)
+    # Summary compaction.
+    #   budget (default): messages stay verbatim until the verbatim history reaches
+    #     HIGH_WATER of its token budget; then the OLDEST are folded into the summary
+    #     until LOW_WATER is reached. The window start only moves at a fold, so the
+    #     prompt prefix is append-only (prompt-cache friendly) and the summary never
+    #     repeats what the model still sees verbatim.
+    #   tail: legacy behaviour (fold everything older than the last TAIL messages
+    #     once COMPACT_MIN_MESSAGES have piled up).
+    CONTEXT_COMPACTION_MODE = os.getenv("CONTEXT_COMPACTION_MODE", "budget").strip().lower()
+    CONTEXT_COMPACT_HIGH_WATER = min(1.0, max(0.5, env_float("CONTEXT_COMPACT_HIGH_WATER", 0.9)))
+    CONTEXT_COMPACT_LOW_WATER = min(0.8, max(0.1, env_float("CONTEXT_COMPACT_LOW_WATER", 0.5)))
+    # Lexical (keyword) recall from the user's OTHER conversations: rolling summaries, and the last
+    # few messages of chats too short to have one. Needs no embedding index, so it works for every
+    # existing chat. Scoped to tenant/user, honors the memory opt-out. (The semantic equivalent is
+    # CONTEXT_RETRIEVAL_CROSS_SESSION above.)
+    CROSS_SESSION_CONTEXT_ENABLED = env_bool("CROSS_SESSION_CONTEXT_ENABLED", True)
+    CROSS_SESSION_CONTEXT_TOP_K = min(3, max(1, env_int("CROSS_SESSION_CONTEXT_TOP_K", 2)))
+    CROSS_SESSION_CONTEXT_SCAN_LIMIT = min(100, max(10, env_int("CROSS_SESSION_CONTEXT_SCAN_LIMIT", 50)))
+    CROSS_SESSION_CONTEXT_MAX_TOKENS = min(1200, max(100, env_int("CROSS_SESSION_CONTEXT_MAX_TOKENS", 450)))
+    CONVERSATION_SUMMARY_VERBATIM_TAIL = max(2, env_int("CONVERSATION_SUMMARY_VERBATIM_TAIL", 12))
+    CONVERSATION_SUMMARY_COMPACT_MIN_MESSAGES = max(2, env_int("CONVERSATION_SUMMARY_COMPACT_MIN_MESSAGES", 12))
     MEMORY_TTL = max(3600, env_int("MEMORY_TTL", 604800))
     CONVERSATION_SUMMARY_ENABLED = env_bool("CONVERSATION_SUMMARY_ENABLED", True)
-    CONVERSATION_SUMMARY_MIN_TURNS = max(1, env_int("CONVERSATION_SUMMARY_MIN_TURNS", 1))
-    CONVERSATION_SUMMARY_TIMEOUT_SECONDS = max(2.0, env_float("CONVERSATION_SUMMARY_TIMEOUT_SECONDS", 15.0))
+    CONVERSATION_SUMMARY_MIN_TURNS = max(1, env_int("CONVERSATION_SUMMARY_MIN_TURNS", 4))
+    CONVERSATION_SUMMARY_TIMEOUT_SECONDS = max(2.0, env_float("CONVERSATION_SUMMARY_TIMEOUT_SECONDS", 25.0))
     CONVERSATION_SUMMARY_FAILURE_COOLDOWN_SECONDS = max(30.0, env_float("CONVERSATION_SUMMARY_FAILURE_COOLDOWN_SECONDS", 300.0))
-    CONVERSATION_SUMMARY_MAX_CHARS = max(800, env_int("CONVERSATION_SUMMARY_MAX_CHARS", 2200))
-    CONVERSATION_SUMMARY_MAX_MESSAGES = max(6, env_int("CONVERSATION_SUMMARY_MAX_MESSAGES", 32))
+    CONVERSATION_SUMMARY_MAX_CHARS = max(800, env_int("CONVERSATION_SUMMARY_MAX_CHARS", 9000))
+    CONVERSATION_SUMMARY_MAX_MESSAGES = max(6, env_int("CONVERSATION_SUMMARY_MAX_MESSAGES", 64))
     USER_MEMORY_ENABLED_DEFAULT = env_bool("USER_MEMORY_ENABLED_DEFAULT", True)
-    USER_MEMORY_MAX_ACTIVE = max(1, env_int("USER_MEMORY_MAX_ACTIVE", 50))
+    # Absolute ceiling for stored facts per user (all memory code reads this one value).
+    # Default stays 50; raise both knobs together to keep more durable facts.
+    USER_MEMORY_HARD_MAX = min(500, max(1, env_int("USER_MEMORY_HARD_MAX", 50)))
+    USER_MEMORY_MAX_ACTIVE = min(USER_MEMORY_HARD_MAX, max(1, env_int("USER_MEMORY_MAX_ACTIVE", 50)))
     USER_MEMORY_CONTEXT_MAX_ITEMS = max(1, min(20, env_int("USER_MEMORY_CONTEXT_MAX_ITEMS", 20)))
     USER_MEMORY_CONTEXT_MAX_CHARS = max(400, env_int("USER_MEMORY_CONTEXT_MAX_CHARS", 1800))
+    MEMORY_RETRIEVAL_ENABLED = env_bool("MEMORY_RETRIEVAL_ENABLED", True)
+    MEMORY_EPISODE_WRITE_ENABLED = env_bool("MEMORY_EPISODE_WRITE_ENABLED", True)
+    MEMORY_PROCEDURES_ENABLED = env_bool("MEMORY_PROCEDURES_ENABLED", True)
+    MEMORY_CONTEXT_TOKEN_BUDGET = min(4096, max(1, env_int("MEMORY_CONTEXT_TOKEN_BUDGET", 600)))
+    MEMORY_SEMANTIC_TOP_K = min(50, max(1, env_int("MEMORY_SEMANTIC_TOP_K", 8)))
+    MEMORY_EPISODIC_TOP_K = min(20, max(1, env_int("MEMORY_EPISODIC_TOP_K", 3)))
+    MEMORY_PROCEDURAL_TOP_K = min(20, max(1, env_int("MEMORY_PROCEDURAL_TOP_K", 2)))
+    MEMORY_EMBEDDING_TIMEOUT_SECONDS = min(3, max(1, env_int("MEMORY_EMBEDDING_TIMEOUT_SECONDS", 3)))
+    MEMORY_JOB_POLL_SECONDS = min(15.0, max(1.0, env_float("MEMORY_JOB_POLL_SECONDS", 3.0)))
+    # Concurrent workers draining the durable post-turn queue (per chat-service process). Jobs of
+    # one conversation are always processed one at a time; different conversations in parallel.
+    MEMORY_JOB_WORKERS = min(8, max(1, env_int("MEMORY_JOB_WORKERS", 2)))
+    MEMORY_JOB_MAX_ATTEMPTS = min(10, max(1, env_int("MEMORY_JOB_MAX_ATTEMPTS", 5)))
+    MEMORY_JOB_LEASE_SECONDS = min(900, max(60, env_int("MEMORY_JOB_LEASE_SECONDS", 180)))
+    MEMORY_RETRIEVAL_DEADLINE_SECONDS = min(10.0, max(0.5, env_float("MEMORY_RETRIEVAL_DEADLINE_SECONDS", 4.0)))
+    MEMORY_EPISODE_WINDOW = min(500, max(1, env_int("MEMORY_EPISODE_WINDOW", 500)))
+    MEMORY_EPISODE_RETENTION_DAYS = min(3650, max(1, env_int("MEMORY_EPISODE_RETENTION_DAYS", 180)))
+
+    # Hybrid tool router. The master flag and mode both default to safe/off;
+    # invalid modes are normalized to off rather than accidentally enforcing.
+    TOOL_ROUTER_ENABLED = env_bool("TOOL_ROUTER_ENABLED", False)
+    TOOL_ROUTER_MODE = os.getenv("TOOL_ROUTER_MODE", "off").strip().lower()
+    if TOOL_ROUTER_MODE not in {"off", "shadow", "enforce"}:
+        TOOL_ROUTER_MODE = "off"
+    TOOL_ROUTER_MAX_CANDIDATES = min(32, max(1, env_int("TOOL_ROUTER_MAX_CANDIDATES", 8)))
+    # Quality-first: when the authorized catalog is this small or smaller, skip routing and give
+    # the planner every tool. A small schema is cheap (and prompt-cached) compared with the cost of
+    # a wrong shortlist. Set 0 to always route.
+    # "plugin": pick the connector(s) a request is about and expose ALL of their tools (robust:
+    # the planner chooses the operation). "tool": legacy per-tool shortlist (cheaper, can hide the
+    # right tool). Unknown/ambiguous requests always fail open to every authorized tool.
+    TOOL_ROUTER_GRANULARITY = os.getenv("TOOL_ROUTER_GRANULARITY", "plugin").strip().lower()
+    if TOOL_ROUTER_GRANULARITY not in {"plugin", "tool"}:
+        TOOL_ROUTER_GRANULARITY = "plugin"
+    TOOL_ROUTER_MAX_PLUGINS = min(6, max(1, env_int("TOOL_ROUTER_MAX_PLUGINS", 3)))
+    TOOL_ROUTER_MIN_TOOLS = max(0, env_int("TOOL_ROUTER_MIN_TOOLS", 40))
+    TOOL_ROUTER_HIGH_THRESHOLD = min(1.0, max(0.0, env_float("TOOL_ROUTER_HIGH_THRESHOLD", 0.82)))
+    TOOL_ROUTER_MEDIUM_THRESHOLD = min(
+        TOOL_ROUTER_HIGH_THRESHOLD,
+        max(0.0, env_float("TOOL_ROUTER_MEDIUM_THRESHOLD", 0.65)),
+    )
+    TOOL_ROUTER_MIN_MARGIN = min(1.0, max(0.0, env_float("TOOL_ROUTER_MIN_MARGIN", 0.10)))
+    # Empty means the optional classifier is unavailable and routing fails open.
+    # Operators must explicitly choose a small model supported by their provider.
+    TOOL_ROUTER_CLASSIFIER_MODEL = os.getenv("TOOL_ROUTER_CLASSIFIER_MODEL", "").strip()
+    TOOL_ROUTER_CLASSIFIER_TIMEOUT_SECONDS = min(
+        8.0, max(0.5, env_float("TOOL_ROUTER_CLASSIFIER_TIMEOUT_SECONDS", 4.0)),
+    )
     MAX_SUBQUERIES = env_int("MAX_SUBQUERIES", 3)
     MAX_EVIDENCE_CHUNKS = env_int("MAX_EVIDENCE_CHUNKS", 8)
     MAX_EVIDENCE_CHARS = env_int("MAX_EVIDENCE_CHARS", 24000)
@@ -120,6 +244,9 @@ class settings:
     # this on hidden chain-of-thought, so 700 frequently produced an empty reply.
     DOCUMENT_MAP_MAX_TOKENS = max(256, env_int("DOCUMENT_MAP_MAX_TOKENS", 1400))
     DOCUMENT_MAP_CONCURRENCY = max(1, env_int("DOCUMENT_MAP_CONCURRENCY", 3))
+    MAX_ACTIVE_CHAT_GENERATIONS = max(1, env_int("MAX_ACTIVE_CHAT_GENERATIONS", 2))
+    MAX_WAITING_CHAT_GENERATIONS = max(0, env_int("MAX_WAITING_CHAT_GENERATIONS", 1))
+    CHAT_QUEUE_WAIT_SECONDS = max(0.1, env_float("CHAT_QUEUE_WAIT_SECONDS", 5.0))
     # chars-per-token used by agent/token_estimate.py (see that module's docstring).
     TOKEN_ESTIMATE_CHARS_PER_TOKEN = float(os.getenv("TOKEN_ESTIMATE_CHARS_PER_TOKEN", "3.0"))
     DOCUMENT_CONTEXT_TIMEOUT = float(os.getenv("DOCUMENT_CONTEXT_TIMEOUT", "20.0"))
@@ -189,32 +316,27 @@ class settings:
 
     # Maximum characters of a tool result passed to the LLM
     MAX_TOOL_RESULT_LEN = int(os.getenv("MAX_TOOL_RESULT_LEN", "12000"))
+    # Planner-facing tool messages are compacted independently from the full
+    # canonical result retained for grounding and the final response.
+    AGENT_TOOL_RESULT_CONTEXT_CHARS = max(1000, min(12000, env_int("AGENT_TOOL_RESULT_CONTEXT_CHARS", 3600)))
 
-    # Total token budget available for assembled context (input to the LLM).
-    # Enforced as a hard cross-channel ceiling in ContextBudget.allocate() and
-    # as a pre-invocation aggregate check in nodes._fit_to_budget().
+    # Token budget for evidence/tool text assembled by tools.py (input to the LLM).
+    # NOTE: conversation history is budgeted separately in agent/context_budget.py
+    # (history_budget_tokens / inturn_budget_tokens) and the agent loop re-fits the
+    # whole prompt with fit_messages_to_budget() before every planner call.
     #
     # Formula: CONTEXT_WINDOW - MAX_TOKENS - _PROMPT_OVERHEAD_TOKENS
     #
     # _PROMPT_OVERHEAD_TOKENS = 2100: legacy SYSTEM_PROMPT plus always-on
     # READ contract (P0/P1), HumanMessage framing, untrusted-block wrapper,
-    # and safety margin. P2/P3/P8 and source modules are request-scoped; their
-    # actual cost is enforced by the existing pre-invocation _fit_to_budget.
+    # and safety margin.
     #
-    # NOTE: This startup check uses len // 4 and is a necessary but not sufficient
-    # condition. The actual pre-invocation enforcement in nodes._fit_to_budget()
-    # uses UTF-8 byte length (provably safe upper bound: every BPE token >= 1 byte)
-    # and will raise _BudgetExceeded — preventing the LLM call — when the assembled
-    # request exceeds the window even after trimming variable content. A final
-    # post-assembly recheck is performed after trimming to catch any residual overcount.
-    #
-    # The fixed READ contract applies to general and tool answer paths. P3/P8
-    # and plugin-specific modules are added only for read requests; their full
-    # cost is checked by _fit_to_budget before every answer-model invocation.
-    # Default CONTEXT_WINDOW=4096 / MAX_TOKENS=1200 leaves 796 tokens for
-    # evidence before those request-scoped instructions and safety margins.
+    # NOTE: This startup check is a necessary but not sufficient condition. Runtime
+    # enforcement uses the calibrated estimator in agent/token_estimate.py: the
+    # history window is token-budgeted and the agent loop compacts the oldest tool
+    # results when the whole prompt would exceed the planner window.
     # Minimum viable CONTEXT_WINDOW at the startup-check level is 3301 tokens
-    # when MAX_TOKENS=1200; request-level fitting remains authoritative.
+    # when MAX_TOKENS=1200.
     #
     # Operators running large-context models must set CONTEXT_WINDOW to the
     # actual model context window (e.g. CONTEXT_WINDOW=131072 for Nemotron 550B).
@@ -280,52 +402,80 @@ class settings:
         # Operators must set CONTEXT_WINDOW<=32768 when using this model.
         "qwen3.5:4b": 32768,
     }
-    _context_window_value = int(os.getenv("CONTEXT_WINDOW", "4096"))
+    _context_window_value = (
+        RESPOND_CONTEXT_WINDOW_OVERRIDE or int(os.getenv("CONTEXT_WINDOW", "131072"))
+    )
     _auto_router_enabled = env_bool("AUTO_ROUTER_ENABLED", False)
     if _auto_router_enabled:
-        # Only the tier deployments can be selected when Auto Router is enabled.
-        # Do not reject startup because the legacy MODEL_NAME has a smaller
-        # context window when that model is not part of the active route set.
+        # Tier deployments are selected by the answer router; all are validated.
+        # Keep the legacy model too because it is the fallback for omitted tiers.
         _legacy_model = os.getenv("MODEL_NAME", "nvidia/nemotron-3-ultra-550b-a55b:free")
         _configured_model_names = [
+            ("MODEL_NAME", _legacy_model),
             ("MODEL_NAME_SIMPLE", os.getenv("MODEL_NAME_SIMPLE") or _legacy_model),
             ("MODEL_NAME_MEDIUM", os.getenv("MODEL_NAME_MEDIUM") or _legacy_model),
             ("MODEL_NAME_COMPLEX", os.getenv("MODEL_NAME_COMPLEX") or _legacy_model),
+            ("PLANNER_MODEL", os.getenv("PLANNER_MODEL", "openai/gpt-oss-120b")),
         ]
     else:
+        _legacy_model = os.getenv("MODEL_NAME", "nvidia/nemotron-3-ultra-550b-a55b:free")
         _configured_model_names = [
-            ("MODEL_NAME", os.getenv("MODEL_NAME", "nvidia/nemotron-3-ultra-550b-a55b:free")),
+            ("MODEL_NAME", _legacy_model),
+            ("MODEL_NAME_SIMPLE", os.getenv("MODEL_NAME_SIMPLE") or _legacy_model),
+            ("MODEL_NAME_MEDIUM", os.getenv("MODEL_NAME_MEDIUM") or _legacy_model),
+            ("MODEL_NAME_COMPLEX", os.getenv("MODEL_NAME_COMPLEX") or _legacy_model),
+            ("PLANNER_MODEL", os.getenv("PLANNER_MODEL", "openai/gpt-oss-120b")),
         ]
 
-    _seen_context_models: set[str] = set()
+    _planner_fallback = os.getenv("PLANNER_FALLBACK_MODEL", "").strip()
+    if _planner_fallback:
+        _configured_model_names.append(("PLANNER_FALLBACK_MODEL", _planner_fallback))
+    _respond_fallback = os.getenv("RESPOND_FALLBACK_MODEL", "").strip()
+    if _respond_fallback:
+        _configured_model_names.append(("RESPOND_FALLBACK_MODEL", _respond_fallback))
+
+    _seen_context_models: set[tuple[str, bool]] = set()
     for _model_env, _configured_model in _configured_model_names:
         _model_key = str(_configured_model or "").strip()
-        for _provider_prefix in ("openrouter/", "openai/", "ollama_chat/", "ollama/"):
-            if _model_key.startswith(_provider_prefix):
-                _model_key = _model_key[len(_provider_prefix):]
-                break
-        if not _model_key or _model_key in _seen_context_models:
+        if _model_key not in _KNOWN_CONTEXT_LIMITS:  # some table keys keep their provider prefix
+            for _provider_prefix in ("openrouter/", "openai/", "ollama_chat/", "ollama/"):
+                if _model_key.startswith(_provider_prefix):
+                    _model_key = _model_key[len(_provider_prefix):]
+                    break
+        # Planner models run with the planner window, answer models with the answer window.
+        _is_planner_model = _model_env in ("PLANNER_MODEL", "PLANNER_FALLBACK_MODEL")
+        _window_name = "PLANNER_CONTEXT_WINDOW" if _is_planner_model else "CONTEXT_WINDOW"
+        _window_value = PLANNER_CONTEXT_WINDOW if _is_planner_model else _context_window_value
+        if not _model_key or (_model_key, _is_planner_model) in _seen_context_models:
             continue
-        _seen_context_models.add(_model_key)
+        _seen_context_models.add((_model_key, _is_planner_model))
         _known_limit = _KNOWN_CONTEXT_LIMITS.get(_model_key)
-        if _known_limit is not None and _context_window_value > _known_limit:
+        if _known_limit is not None and _window_value > _known_limit:
             raise ValueError(
-                f"CONTEXT_WINDOW={_context_window_value} exceeds the documented context "
+                f"{_window_name}={_window_value} exceeds the documented context "
                 f"limit of {_known_limit} tokens for {_model_env}='{_configured_model}'. "
-                f"Set CONTEXT_WINDOW<={_known_limit}. The shared CONTEXT_WINDOW must fit "
-                "the smallest configured Auto Router tier model. If the model has a newer "
-                "or custom context limit, update _KNOWN_CONTEXT_LIMITS accordingly."
+                f"Set {_window_name}<={_known_limit}. The window must fit the smallest "
+                "model it is used with (set RESPOND_CONTEXT_WINDOW / PLANNER_CONTEXT_WINDOW "
+                "separately when the planner and answer models differ). If the model has a "
+                "newer or custom context limit, update _KNOWN_CONTEXT_LIMITS accordingly."
             )
         if _known_limit is None:
             # Unknown model: warn rather than fail. Runtime token-budget guards
             # continue to use the configured shared CONTEXT_WINDOW.
             import logging as _logging
             _logging.getLogger(__name__).warning(
-                "%s='%s' is not in _KNOWN_CONTEXT_LIMITS; CONTEXT_WINDOW=%s will be "
-                "used as-is. Set CONTEXT_WINDOW no higher than the smallest model "
-                "window in the configured Auto Router tiers.",
-                _model_env, _configured_model, _context_window_value,
+                "%s='%s' is not in _KNOWN_CONTEXT_LIMITS; %s=%s will be "
+                "used as-is. Set it no higher than this model's real context window.",
+                _model_env, _configured_model, _window_name, _window_value,
             )
+
+    if not os.getenv("PLANNER_FALLBACK_MODEL", "").strip():
+        import logging as _logging
+        _logging.getLogger(__name__).warning(
+            "PLANNER_FALLBACK_MODEL is empty: a planner-provider outage will fail every chat "
+            "turn. Set PLANNER_FALLBACK_MODEL (and RESPOND_FALLBACK_MODEL) to a model that "
+            "supports tool calling to enable one-shot failover."
+        )
 
     # Validate LLM_PROVIDER at import time so an unsupported provider is
     # rejected before any request is served. warmup() swallows exceptions,

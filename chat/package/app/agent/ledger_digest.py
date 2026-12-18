@@ -325,3 +325,96 @@ def result_handles_text(memory: dict[str, Any] | None, *, max_chars: int = 6000)
             f"{omitted} older saved rows are not listed; look the item up again instead of guessing."
         )
     return "\n\n".join(blocks)
+
+
+_FOLLOW_UP_REFERENCE_WORDS = frozenset({
+    "it", "its", "they", "them", "these", "those", "that", "this", "one",
+    "ones", "above", "previous", "earlier", "second", "third",
+    "fourth", "first", "next", "another", "more", "again", "continue",
+    "remaining", "expand",
+})
+
+
+# Results saved this recently mean the user is still working with them: a follow-up such as "the
+# second one" (in any language) may refer to them without a keyword we could match, so the
+# handles are always offered. The lexical/reference gate below only prunes STALE results.
+_ACTIVE_WORK_SECONDS = 30 * 60
+
+
+def _updated_within(row: dict[str, Any], seconds: int) -> bool:
+    raw = str(row.get("updated_at") or "")
+    if not raw:
+        return False
+    try:
+        from datetime import datetime, timezone, timedelta
+        stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        return datetime.now(timezone.utc) - stamp <= timedelta(seconds=seconds)
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def should_include_result_handles(question: str, memory: dict[str, Any] | None) -> bool:
+    """Return whether bounded saved results are relevant to this turn.
+
+    This is intentionally a cheap lexical/follow-up gate: it does not mutate or
+    delete the ledger and therefore preserves the ability to refer to older work
+    later in the same conversation.
+    """
+    if not isinstance(memory, dict):
+        return False
+    ledger = [row for row in memory.get("call_ledger") or [] if isinstance(row, dict)]
+    if not ledger:
+        return False
+    query = str(question or "").strip()
+    if not query:
+        return False
+    live = next((row for row in reversed(ledger) if not row.get("superseded")), ledger[-1])
+    if _updated_within(live, _ACTIVE_WORK_SECONDS):
+        return True
+    try:
+        from sharedlib.memory_text import memory_terms
+        query_terms = set(memory_terms(query))
+        target_terms = set(memory_terms(str(memory.get("active_target") or "")))
+        target_terms.update(memory_terms(str(memory.get("last_operation") or "")))
+        for entry in ledger[-8:]:
+            if entry.get("superseded"):
+                continue
+            target_terms.update(memory_terms(str(entry.get("target") or "")))
+            target_terms.update(memory_terms(str(entry.get("operation") or "")))
+            target_terms.update(memory_terms(str(entry.get("plugin") or "")))
+            for key, value in (entry.get("arguments") or {}).items() if isinstance(entry.get("arguments"), dict) else []:
+                if isinstance(value, (str, int, float)):
+                    target_terms.update(memory_terms(str(value)[:120]))
+            for item in (entry.get("page_items") or [])[:10]:
+                if isinstance(item, dict):
+                    for key in ("title", "name", "subject", "summary", "key", "id"):
+                        target_terms.update(memory_terms(str(item.get(key) or "")[:120]))
+        if query_terms and target_terms and len(query_terms.intersection(target_terms)) >= 1:
+            return True
+    except Exception:
+        # A retrieval hint must never break the main agent path.
+        pass
+
+    words = set(str(query).casefold().replace("?", " ").replace(",", " ").split())
+    has_reference = bool(words.intersection(_FOLLOW_UP_REFERENCE_WORDS))
+    # Pronoun/ordinal references are only meaningful while the latest result is
+    # reasonably fresh; lexical matches above can recall older ledger entries.
+    if not has_reference:
+        return False
+    latest = next((row for row in reversed(ledger) if not row.get("superseded")), None)
+    if latest is None:
+        latest = ledger[-1]
+    raw_updated = str(latest.get("updated_at") or "")
+    if raw_updated:
+        try:
+            from datetime import datetime, timezone, timedelta
+            stamp = datetime.fromisoformat(raw_updated.replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            if datetime.now(timezone.utc) - stamp > timedelta(hours=24):
+                return False
+        except (TypeError, ValueError, OverflowError):
+            return False
+    return True

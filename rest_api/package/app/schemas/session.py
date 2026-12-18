@@ -35,6 +35,8 @@ class MessageSchema(BaseModel):
     type: Literal["text", "action", "document_selector"] = "text"
     content: str = ""
     data: Dict[str, Any] = Field(default_factory=dict)
+    id: Optional[int] = None
+    created_at: Optional[str] = None
 
 
 class HistoryResponseSchema(BaseModel):
@@ -44,3 +46,6 @@ class HistoryResponseSchema(BaseModel):
     """
     session_id: str
     messages: List[MessageSchema] = Field(default_factory=list)
+    # Present only when ?limit= was used: older messages exist before next_before_id.
+    has_more: Optional[bool] = None
+    next_before_id: Optional[int] = None
