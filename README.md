@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://gitlab.com/sunilkunkekar/whitelotus_ai">GitLab Repository</a>
+  <a href="https://gitlab.com/sunilkunkekar/Nexesis_AI">GitLab Repository</a>
   ·
   <a href="docs/docs/index.md">Product & Engineering Documentation</a>
 </p>
@@ -213,7 +213,7 @@ The User, Session, and RAG entry points are RabbitMQ consumers in the inspected 
 ## Repository layout
 
 ```text
-whitelotus_ai/
+Nexesis_AI/
 ├── frontend/                 # Next.js application
 │   ├── public/               # Logo and application preview
 │   └── src/                  # Routes, components, hooks, API client, and types
@@ -259,8 +259,8 @@ For running Python services and tests outside Docker:
 ### 1. Clone the repository
 
 ```bash
-git clone https://gitlab.com/sunilkunkekar/whitelotus_ai.git
-cd whitelotus_ai
+git clone https://gitlab.com/sunilkunkekar/Nexesis_AI.git
+cd Nexesis_AI
 ```
 
 ### 2. Create the environment file

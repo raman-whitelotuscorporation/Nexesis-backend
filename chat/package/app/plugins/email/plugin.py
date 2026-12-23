@@ -1431,11 +1431,11 @@ def _extract_natural_topic(
         Find emails about the Whitelotus project.
             -> Whitelotus project
 
-        Find emails related to whitelotus_ai.
-            -> whitelotus_ai
+        Find emails related to Nexesis_AI.
+            -> Nexesis_AI
 
-        What is the issue with whitelotus_ai?
-            -> issue whitelotus_ai
+        What is the issue with Nexesis_AI?
+            -> issue Nexesis_AI
 
         How many emails did Chandni send about deployment?
             -> Chandni deployment
@@ -2068,11 +2068,11 @@ def _query_and_topic(
         Find emails about the Whitelotus project.
             -> Whitelotus project
 
-        Find emails related to whitelotus_ai.
-            -> whitelotus_ai
+        Find emails related to Nexesis_AI.
+            -> Nexesis_AI
 
-        What is the issue with whitelotus_ai?
-            -> issue whitelotus_ai
+        What is the issue with Nexesis_AI?
+            -> issue Nexesis_AI
 
         Show me my unread emails.
             -> is:unread
@@ -2547,7 +2547,7 @@ def _is_gmail_analysis_request(
 
         summarise all emails
         summarize emails about deployment
-        what is the issue with whitelotus_ai
+        what is the issue with Nexesis_AI
         what problems are mentioned in my emails
         what did Chandni say about the project
         analyze my emails about the release
@@ -2807,8 +2807,8 @@ class EmailPlugin(BasePlugin):
                     "syntax. Understands requests such as "
                     "'show my unread emails', "
                     "'find emails related to my project', "
-                    "'find emails about whitelotus_ai', "
-                    "'what is the issue with whitelotus_ai', "
+                    "'find emails about Nexesis_AI', "
+                    "'what is the issue with Nexesis_AI', "
                     "'summarize my emails about deployment', "
                     "'emails from Chandni last week', "
                     "'emails with PDF attachments'."

@@ -2,7 +2,7 @@
   "_note": "Legacy ChatGPT v1 compatibility manifest. Portable manifest is at plugin.json.",
   "schema_version": "v1",
   "name_for_human": "Whitelotus AI",
-  "name_for_model": "whitelotus_ai",
+  "name_for_model": "Nexesis_AI",
   "description_for_human": "Connect Gmail, Google Drive, Google Calendar, Jira, Slack, Microsoft Teams, and your company knowledge base to your AI assistant.",
   "description_for_model": "Whitelotus AI office assistant. Provides tools to search Gmail, query Jira tickets, send Slack and Teams messages, access Google Drive and Calendar, and search the company knowledge base. READ tools execute automatically. WRITE tools (gmail_send, slack_send, teams_send) require user confirmation. Always use gmail_draft before gmail_send.",
   "auth": {
