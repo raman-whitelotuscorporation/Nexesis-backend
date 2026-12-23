@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/docs/index.md">Product & Engineering Documentation</a>
+  <a href="https://54.81.1.130.nip.io/docs/">Product & Engineering Documentation</a>
 </p>
 
 ---
