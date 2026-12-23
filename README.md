@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="frontend/public/logo.png" alt="Nexesis logo" width="104" />
+  <img src="https://54.81.1.130.nip.io/docs/assets/client-logo.webp" alt="Nexesis logo" width="104" />
 </p>
  
 <h1 align="center">Nexesis</h1>
