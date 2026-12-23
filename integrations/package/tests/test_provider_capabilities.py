@@ -135,17 +135,21 @@ def test_jira_jql_builder_escapes_values_and_rejects_bad_filters():
     )
     assert "project = QA_2" in jql
     assert 'status = "In \\"Review\\""' in jql
-    assert "updated >= \"2026-10-01\"" in jql and "updated <= \"2026-10-13\"" in jql
+    assert "updated >= \"2026-10-01\"" in jql
+    # updated_before is inclusive of the whole day, so JQL uses an exclusive next-day bound.
+    assert "updated < \"2026-10-14\"" in jql
     assert jql.endswith("ORDER BY updated DESC")
     with pytest.raises(ValueError):
         jira_client.build_jql(project="X OR project is not EMPTY")
     with pytest.raises(ValueError):
         jira_client.build_jql(updated_after="2026-10-14", updated_before="2026-10-13")
-    assert jira_client.build_jql() == "ORDER BY updated DESC"
+    assert jira_client.build_jql() == "project is not EMPTY ORDER BY updated DESC"
 
 
 @pytest.mark.asyncio
 async def test_jira_fake_http_cursor_pagination_and_filter_query(monkeypatch):
+    monkeypatch.setattr(jira_client.settings, "JIRA_EMAIL", "qa@example.com")
+    monkeypatch.setattr(jira_client.settings, "JIRA_API_TOKEN", "test-token")
     def handler(method, url, kwargs):
         assert method == "GET" and url.endswith("/search/jql")
         params = kwargs["params"]
@@ -224,9 +228,9 @@ async def test_slack_missing_scope_falls_back_to_bounded_history_and_pages(monke
         raise AssertionError(f"Unexpected HTTP URL: {url}")
 
     _patch_httpx(monkeypatch, slack_client, handler)
-    async def channels(*, token="", limit=20, page_token=""):
+    async def channels(*, token="", limit=20, page_token="", user_id=""):
         return {"items": [{"id": "C1", "name": "qa"}], "total_known": None, "next_page_token": None, "truncated": False}
-    async def history(channel, limit=10, token="", page_token=""):
+    async def history(channel, limit=10, token="", page_token="", user_id=""):
         return {"items": [
             {"text": "matching message one", "ts": "1", "user": "u"},
             {"text": "matching message two", "ts": "2", "user": "u"},
@@ -310,12 +314,22 @@ async def test_calendar_page_has_no_ten_item_cap_and_requires_aware_bounds(monke
 
 
 def test_calendar_creation_uses_user_timezone_and_never_defaults_naive_to_utc():
-    payload = {"summary": "Meeting", "start": {"dateTime": "2026-11-01T01:30:00"}, "end": {"dateTime": "2026-11-01T02:30:00"}}
+    payload = {"summary": "Meeting", "start": {"dateTime": "2026-11-02T09:30:00"}, "end": {"dateTime": "2026-11-02T10:30:00"}}
     result = google_cal_client.normalize_event_times(payload, "America/New_York")
     assert result["start"]["timeZone"] == "America/New_York"
-    assert result["start"]["dateTime"] == "2026-11-01T01:30:00"
+    assert result["start"]["dateTime"] == "2026-11-02T09:30:00-05:00"  # explicit offset, never guessed
     with pytest.raises(ValueError):
         google_cal_client.normalize_event_times(payload, "")
+
+
+def test_calendar_refuses_to_guess_ambiguous_or_nonexistent_dst_times():
+    # 2026-11-01 01:30 happens twice in New York; 2026-03-08 02:30 never happens.
+    ambiguous = {"summary": "M", "start": {"dateTime": "2026-11-01T01:30:00"}, "end": {"dateTime": "2026-11-01T02:30:00"}}
+    with pytest.raises(ValueError, match="ambiguous"):
+        google_cal_client.normalize_event_times(ambiguous, "America/New_York")
+    gap = {"summary": "M", "start": {"dateTime": "2026-03-08T02:30:00"}, "end": {"dateTime": "2026-03-08T03:30:00"}}
+    with pytest.raises(ValueError, match="gap"):
+        google_cal_client.normalize_event_times(gap, "America/New_York")
 
 
 @pytest.mark.asyncio
@@ -354,7 +368,7 @@ async def test_teams_search_without_team_id_uses_bounded_cross_team_search(monke
     async def channels_page(team_id, token, limit=20, page_token=""):
         return {"items": [{"id": "channel-1", "displayName": "Testing"}], "truncated": False}
     async def messages_page(team_id, channel_id, token, top=50, page_token=""):
-        return {"items": [{"id": "msg-1", "body": {"content": "The build failed"}, "createdDateTime": "2026-10-12T10:00:00Z"}], "truncated": False}
+        return {"items": [{"id": "msg-1", "text": "The build failed", "sender": "A", "createdDateTime": "2026-10-12T10:00:00Z"}], "truncated": False}
     monkeypatch.setattr(teams_client, "list_teams_page", teams_page)
     monkeypatch.setattr(teams_client, "list_channels_page", channels_page)
     monkeypatch.setattr(teams_client, "get_channel_messages_page", messages_page)
@@ -424,3 +438,12 @@ async def test_teams_arbitrary_user_lookup_permission_denial_is_typed(monkeypatc
     with pytest.raises(CapabilityNotAvailable) as caught:
         await teams_client.get_user_info("access", "person@example.com")
     assert caught.value.as_result()["capability"] == "teams.get_user_info"
+
+
+def test_slack_retry_after_is_parsed_defensively():
+    class R:
+        def __init__(self, headers): self.headers = headers
+    assert slack_client._retry_after_seconds(R({"Retry-After": "7"})) == 7
+    assert slack_client._retry_after_seconds(R({"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"})) == 1
+    assert slack_client._retry_after_seconds(R({})) == 1
+    assert slack_client._retry_after_seconds(object()) == 1

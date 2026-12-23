@@ -6,6 +6,7 @@ import uvicorn
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sharedlib.db.tenant import TenantMiddleware
 from package.app.settings import settings
 from package.app.handlers.chat_handlers import router
 from sharedlib.logging_config import get_logging_config
@@ -92,6 +93,7 @@ app = FastAPI(
     redoc_url=None,
 )
 
+app.add_middleware(TenantMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],

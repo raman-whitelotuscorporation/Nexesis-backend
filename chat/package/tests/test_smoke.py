@@ -1936,10 +1936,19 @@ class TestMcpJwtVerification:
         from jose import jwt
         return jwt.encode({"sub": sub, "kind": "access"}, secret, algorithm=algorithm)
 
-    def test_x_user_id_header_returned_directly(self):
-        """X-User-Id header (gateway-injected) must be returned without JWT parsing."""
-        result = self._extract({"X-User-Id": "user-42", "Authorization": ""})
-        assert result == "user-42"
+    def test_x_user_id_header_requires_internal_secret(self):
+        """X-User-Id is trusted ONLY together with the matching X-Internal-Secret."""
+        try:
+            from package.app.settings import settings as int_settings
+        except ImportError:
+            pytest.skip("integrations package not on path")
+        secret = int_settings.INTERNAL_SECRET
+        assert secret, "INTERNAL_SECRET must be configured for this test"
+        ok = self._extract({"X-User-Id": "user-42", "X-Internal-Secret": secret, "Authorization": ""})
+        assert ok == "user-42"
+        # Without (or with a wrong) secret the header is just a forgeable string: ignore it.
+        assert self._extract({"X-User-Id": "user-42", "Authorization": ""}) == ""
+        assert self._extract({"X-User-Id": "user-42", "X-Internal-Secret": "wrong", "Authorization": ""}) == ""
 
     def test_valid_jwt_returns_sub(self):
         """A JWT signed with the correct secret must return its sub claim."""

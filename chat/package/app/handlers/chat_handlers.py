@@ -25,7 +25,6 @@ from package.app.handlers.plugins.plugin_health import plugin_health, tool_schem
 from package.app.handlers.plugins.plugin_list import list_plugins
 from package.app.handlers.plugins.plugin_connect import connect_plugin, disconnect_plugin
 from package.app.handlers._helpers import (
-    ensure_session_sync,
     load_history_sync,
     save_assistant_message_sync,
 )
@@ -146,7 +145,6 @@ async def _sse_stream(
         Returns None when the session does not belong to the caller.
         """
         with get_sync_session() as db:
-            ensure_session_sync(session_id, db, user_id=user_id, tenant_id=tenant_id)
             session = db.execute(
                 select(ChatSession).where(
                     ChatSession.session_id == session_id,

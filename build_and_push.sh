@@ -25,6 +25,7 @@ for SVC in "${SERVICES[@]}"; do
     docker buildx build --platform linux/amd64 \
       --build-arg NEXT_PUBLIC_API_URL="${NEXT_PUBLIC_API_URL:-https://54.81.1.130.nip.io}" \
       --build-arg NEXT_PUBLIC_DOCS_URL="${NEXT_PUBLIC_DOCS_URL:-https://54.81.1.130.nip.io/docs}" \
+      --build-arg NEXT_PUBLIC_TURNSTILE_SITE_KEY="${NEXT_PUBLIC_TURNSTILE_SITE_KEY:-}" \
       -f "frontend/Dockerfile" \
       -t "${FULL_TAG}" \
       --push \

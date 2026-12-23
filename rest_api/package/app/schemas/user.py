@@ -20,6 +20,7 @@ class RegisterRequestSchema(BaseModel):
     password: PasswordField
     organization_name: Optional[str] = Field(default=None, min_length=2, max_length=120)
     invite_token: Optional[str] = Field(default=None, min_length=20, max_length=128)
+    captcha_token: Optional[str] = Field(default=None, max_length=2048)
 
     model_config = {
         "json_schema_extra": {
@@ -35,6 +36,7 @@ class RegisterRequestSchema(BaseModel):
 class LoginRequestSchema(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=128)
+    captcha_token: Optional[str] = Field(default=None, max_length=2048)
 
     model_config = {
         "json_schema_extra": {

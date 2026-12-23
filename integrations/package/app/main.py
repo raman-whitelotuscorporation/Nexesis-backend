@@ -4,6 +4,7 @@ import logging.config
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sharedlib.db.tenant import TenantMiddleware
 from package.app.settings import settings
 from package.app.handlers.integration_handlers import router
 from package.app.handlers.webhook_handlers import router as webhook_router
@@ -42,6 +43,7 @@ async def _close_pooled_http_clients() -> None:
     except Exception as exc:
         logger.warning("integrations_http_client_shutdown_cleanup_failed type=%s", type(exc).__name__)
 
+app.add_middleware(TenantMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[h.strip() for h in settings.ALLOWED_HOSTS.split(",") if h.strip()],

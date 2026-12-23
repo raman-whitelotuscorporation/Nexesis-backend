@@ -14,6 +14,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from package.app.auth.auth_handler import AuthHandler
 from package.app.auth.auth_routes import AUTH_ROUTES
 from sharedlib.api.exception import CustomHTTPException
+from sharedlib.db.tenant import set_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -85,4 +86,5 @@ class JWTBearer(HTTPBearer):
         # ── Attach to request (mirrors reference request.credentials) ─────────
         request.credentials = payload
         request.state.credentials = payload
+        set_tenant(payload.get("tenant_id"))  # per-request context for RLS
         return token  # return the raw token string (cookie or bearer)

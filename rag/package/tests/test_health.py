@@ -1,11 +1,12 @@
+"""Smoke test: the RAG service registers its message handlers.
+
+The RAG service is a RabbitMQ listener (no ASGI app), so we check the handler registry.
 """
-test_health.py — basic health check for rag service.
-"""
-import pytest
+from sharedlib.base import BaseHandler
+import package.app.handlers.rag_handlers  # noqa: F401
 
 
-@pytest.mark.asyncio
-async def test_ping(client):
-    resp = await client.get("/api/rag-svc/ping")
-    assert resp.status_code == 200
-    assert resp.json() == {"pong": True}
+def test_rag_handler_registry_loads():
+    BaseHandler.sub_classes.clear()
+    BaseHandler.initialize()
+    assert {"document_delete", "document_get_all"}.issubset(BaseHandler.sub_classes)

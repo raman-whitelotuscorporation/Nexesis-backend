@@ -77,8 +77,8 @@ class Response:
 
 
 class GmailFixture:
-    def __init__(self, ids=("m1", "m2"), *, next_token=None, fail_ids=()):
-        self.ids = list(ids); self.next_token = next_token; self.fail_ids = set(fail_ids)
+    def __init__(self, ids=("m1", "m2"), *, next_token=None, fail_ids=(), fail_status=404):
+        self.ids = list(ids); self.next_token = next_token; self.fail_ids = set(fail_ids); self.fail_status = fail_status
         self.calls = []; self.attempts = {}; self.params_seen = []
     async def get(self, url, **kwargs):
         self.calls.append(url); self.params_seen.append(kwargs.get("params") or {})
@@ -94,7 +94,7 @@ class GmailFixture:
         mid = url.rsplit("/", 1)[-1]
         self.attempts[mid] = self.attempts.get(mid, 0) + 1
         if mid in self.fail_ids:
-            return Response({"error": "missing"}, status=404, url=url)
+            return Response({"error": "missing"}, status=self.fail_status, url=url)
         if mid == "retry" and self.attempts[mid] < 2:
             return Response({"error": "temporary"}, status=503, url=url)
         return Response({"id": mid, "threadId": f"thread-{mid}", "snippet": f"snippet-{mid}", "payload": {
@@ -145,8 +145,16 @@ def test_metadata_listing_does_not_download_full_body(patch_gmail):
     assert any(params.get("format") == "metadata" for params in patch_gmail["client"].params_seen)
 
 
-def test_failed_message_detail_fails_page_instead_of_silently_dropping_id(patch_gmail):
+def test_deleted_message_is_skipped_and_reported_not_silently_dropped(patch_gmail):
+    # A 404 means the message vanished between listing and fetching.
     patch_gmail["client"] = GmailFixture(("m1", "missing"), fail_ids=("missing",))
+    result = run(gmail_client.search_emails_page(query="invoice", max_results=2, refresh_token="x"))
+    assert [i["id"] for i in result["items"]] == ["m1"]
+    assert result["skipped_missing_ids"] == ["missing"]
+
+
+def test_non_404_detail_failure_fails_the_page(patch_gmail):
+    patch_gmail["client"] = GmailFixture(("m1", "broken"), fail_ids=("broken",), fail_status=403)
     with pytest.raises(httpx.HTTPStatusError):
         run(gmail_client.search_emails_page(query="invoice", max_results=2, refresh_token="x"))
 

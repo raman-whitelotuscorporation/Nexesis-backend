@@ -395,6 +395,7 @@ class IngestFileHandler(BaseHandler):
                 updated_at=datetime.now(timezone.utc),
             )
             db.add(document)
+            db.flush()  # document row first, for the RLS check
             if original_file_data is not None:
                 db.add(DocumentFile(doc_id=doc_id, file_data=original_file_data))
             if upload_staging is not None:

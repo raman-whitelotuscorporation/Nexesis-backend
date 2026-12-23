@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextvars
 import logging
 from typing import TypedDict, Optional, Any
 
@@ -19,7 +20,6 @@ from sharedlib.db.models import ChatMessage
 from sharedlib.chat.messages import encode_message
 from package.app.db import get_sync_session
 from package.app.handlers._helpers import (
-    ensure_session_sync,
     load_history_sync,
     save_assistant_message_sync,
 )
@@ -74,7 +74,6 @@ class ChatStreamHandler(BaseHandler):
             return ServiceResponse(400, "Missing request data")
 
         with get_sync_session() as db:
-            ensure_session_sync(session_id, db, user_id=user_id, tenant_id=tenant_id)
             session = db.execute(
                 select(ChatSession).where(
                     ChatSession.session_id == session_id,
@@ -150,7 +149,7 @@ class ChatStreamHandler(BaseHandler):
                 return "".join(text_parts), selector, error
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                future = pool.submit(asyncio.run, _collect())
+                future = pool.submit(contextvars.copy_context().run, asyncio.run, _collect())
                 full_response, selector, error = future.result(timeout=300)
         except Exception as exc:
             logger.error("chat_stream agent error session=%s: %s", session_id, exc)

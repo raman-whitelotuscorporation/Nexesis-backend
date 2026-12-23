@@ -31,35 +31,6 @@ def is_trusted_internal_request(provided_secret: str) -> bool:
 
 # ── Sync (used by BaseHandler.process) ───────────────────────────────────────
 
-def ensure_session_sync(
-    session_id: str,
-    db: Session,
-    user_id: str = "",
-    tenant_id: str = "default",
-) -> None:
-    tenant_id = (tenant_id or "default")[:64]
-    existing = db.execute(
-        select(ChatSession).where(
-            ChatSession.session_id == session_id,
-            ChatSession.tenant_id == tenant_id,
-        )
-    ).scalars().first()
-    if not existing:
-        # A globally existing session in another tenant is not adopted/reassigned.
-        conflict = db.execute(
-            select(ChatSession.session_id).where(ChatSession.session_id == session_id)
-        ).first()
-        if conflict:
-            return
-        db.add(ChatSession(session_id=session_id, user_id=user_id or None, tenant_id=tenant_id))
-        db.commit()
-        logger.info("Auto-created session for user=%s", user_id)
-    elif user_id and not existing.user_id:
-        # Fail closed: an ownerless legacy session must be claimed only by an
-        # explicit creation flow, not by a chat request.
-        return
-
-
 def load_history_sync(
     session_id: str, db: Session, *, user_id: str = "", tenant_id: str = "default",
 ) -> list[dict]:

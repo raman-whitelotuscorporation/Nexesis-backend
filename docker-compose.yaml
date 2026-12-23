@@ -51,7 +51,9 @@ services:
   redis:
     image: redis:7
     container_name: redis
-    command: redis-server --appendonly yes
+    command: redis-server --appendonly yes --requirepass "${REDIS_PASSWORD:-local-dev-redis}"
+    environment:
+      REDISCLI_AUTH: "${REDIS_PASSWORD:-local-dev-redis}"
     ports:
       - "6379:6379"
     volumes:
@@ -60,7 +62,7 @@ services:
       - whitelotus
     restart: always
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -72,8 +74,11 @@ services:
       RABBITMQ_DEFAULT_USER: guest
       RABBITMQ_DEFAULT_PASS: guest
     ports:
-      - "5672:5672"
+      - "127.0.0.1:5671:5671"
       - "15672:15672"
+    volumes:
+      - ./ops/rabbitmq-tls.conf:/etc/rabbitmq/conf.d/40-tls.conf:ro
+      - ./certs/rabbitmq:/certs:ro
     networks:
       - whitelotus
     restart: always
@@ -95,9 +100,13 @@ services:
     image: whitelotus_session:local
     container_name: session
     env_file: .env
+    volumes:
+      - ./certs/rabbitmq/ca.pem:/certs/ca.pem:ro
     environment:
       - POSTGRES_HOST=postgres
-      - RABBIT_URL=amqp://guest:guest@rabbitmq:5672/
+      - RABBIT_URL=amqps://guest:guest@rabbitmq:5671/?cafile=/certs/ca.pem
+      - REDIS_URL=redis://:${REDIS_PASSWORD:-local-dev-redis}@redis:6379/0
+      - LIMITER_REDIS_URI=redis://:${REDIS_PASSWORD:-local-dev-redis}@redis:6379/5
     ports:
       - "8002:8002"
     networks:
@@ -122,7 +131,9 @@ services:
       - DOCUMENT_STORAGE_BACKEND=postgres
       - POSTGRES_HOST=postgres
       - PGVECTOR_DSN=postgresql://postgres:postgres@postgres:5432/whitelotus
-      - RABBIT_URL=amqp://guest:guest@rabbitmq:5672/
+      - RABBIT_URL=amqps://guest:guest@rabbitmq:5671/?cafile=/certs/ca.pem
+      - REDIS_URL=redis://:${REDIS_PASSWORD:-local-dev-redis}@redis:6379/0
+      - LIMITER_REDIS_URI=redis://:${REDIS_PASSWORD:-local-dev-redis}@redis:6379/5
       - AWS_REGION=${AWS_REGION:-ap-south-1}
       - S3_BUCKET_NAME=${S3_BUCKET_NAME:-}
       - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
@@ -131,6 +142,7 @@ services:
     ports:
       - "8004:8004"
     volumes:
+      - ./certs/rabbitmq/ca.pem:/certs/ca.pem:ro
       - ingest_staging:/data/ingest
     networks:
       - whitelotus
@@ -153,10 +165,14 @@ services:
     image: whitelotus_integrations:local
     container_name: integrations
     env_file: .env
+    volumes:
+      - ./certs/rabbitmq/ca.pem:/certs/ca.pem:ro
     environment:
       - POSTGRES_HOST=postgres
       - FRONTEND_URL=http://localhost:3000/app
-      - RABBIT_URL=amqp://guest:guest@rabbitmq:5672/
+      - RABBIT_URL=amqps://guest:guest@rabbitmq:5671/?cafile=/certs/ca.pem
+      - REDIS_URL=redis://:${REDIS_PASSWORD:-local-dev-redis}@redis:6379/0
+      - LIMITER_REDIS_URI=redis://:${REDIS_PASSWORD:-local-dev-redis}@redis:6379/5
     ports:
       - "8006:8006"
     networks:
@@ -177,11 +193,15 @@ services:
     image: whitelotus_chat:local
     container_name: chat
     env_file: .env
+    volumes:
+      - ./certs/rabbitmq/ca.pem:/certs/ca.pem:ro
     environment:
       - POSTGRES_HOST=postgres
       - RAG_SERVICE_URL=http://rag:8004
       - INTEGRATIONS_SERVICE_URL=http://integrations:8006
-      - RABBIT_URL=amqp://guest:guest@rabbitmq:5672/
+      - RABBIT_URL=amqps://guest:guest@rabbitmq:5671/?cafile=/certs/ca.pem
+      - REDIS_URL=redis://:${REDIS_PASSWORD:-local-dev-redis}@redis:6379/0
+      - LIMITER_REDIS_URI=redis://:${REDIS_PASSWORD:-local-dev-redis}@redis:6379/5
     # Chat is reached through the REST gateway on the internal Docker network.
     # Do not expose its identity-header trust boundary directly on the host.
     networks:
@@ -206,9 +226,13 @@ services:
     image: whitelotus_user:local
     container_name: user
     env_file: .env
+    volumes:
+      - ./certs/rabbitmq/ca.pem:/certs/ca.pem:ro
     environment:
       - POSTGRES_HOST=postgres
-      - RABBIT_URL=amqp://guest:guest@rabbitmq:5672/
+      - RABBIT_URL=amqps://guest:guest@rabbitmq:5671/?cafile=/certs/ca.pem
+      - REDIS_URL=redis://:${REDIS_PASSWORD:-local-dev-redis}@redis:6379/0
+      - LIMITER_REDIS_URI=redis://:${REDIS_PASSWORD:-local-dev-redis}@redis:6379/5
     ports:
       - "8005:8005"
     networks:
@@ -238,6 +262,7 @@ services:
       args:
         - NEXT_PUBLIC_API_URL=http://localhost:8000
         - NEXT_PUBLIC_DOCS_URL=http://localhost:3001
+        - NEXT_PUBLIC_TURNSTILE_SITE_KEY=${NEXT_PUBLIC_TURNSTILE_SITE_KEY:-}
     image: whitelotus_frontend:local
     container_name: frontend
     ports:
@@ -265,7 +290,9 @@ services:
       - RAG_SERVICE_URL=http://rag:8004
       - USER_SERVICE_URL=http://user:8005
       - INTEGRATIONS_SERVICE_URL=http://integrations:8006
-      - RABBIT_URL=amqp://guest:guest@rabbitmq:5672/
+      - RABBIT_URL=amqps://guest:guest@rabbitmq:5671/?cafile=/certs/ca.pem
+      - REDIS_URL=redis://:${REDIS_PASSWORD:-local-dev-redis}@redis:6379/0
+      - LIMITER_REDIS_URI=redis://:${REDIS_PASSWORD:-local-dev-redis}@redis:6379/5
       - AWS_REGION=${AWS_REGION:-ap-south-1}
       - S3_BUCKET_NAME=${S3_BUCKET_NAME:-}
       - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
@@ -274,6 +301,7 @@ services:
     ports:
       - "8000:8000"
     volumes:
+      - ./certs/rabbitmq/ca.pem:/certs/ca.pem:ro
       - ingest_staging:/data/ingest
     networks:
       - whitelotus

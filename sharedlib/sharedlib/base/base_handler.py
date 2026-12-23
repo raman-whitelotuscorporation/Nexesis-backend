@@ -7,6 +7,7 @@ Mirrors mrkutil BaseHandler exactly:
 """
 import abc
 import logging
+from sharedlib.db.tenant import tenant_scope
 from sharedlib.responses import ServiceResponse
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,9 @@ class BaseHandler(metaclass=abc.ABCMeta):
         handler = cls.sub_classes.get(data.get("method", ""), None)
         if handler:
             logger.info("process_data found handler: %s", handler)
-            return handler().process(data, corr_id)
+            request = data.get("request")
+            tenant_id = request.get("tenant_id") if isinstance(request, dict) else None
+            with tenant_scope(tenant_id):
+                return handler().process(data, corr_id)
         logger.warning("No handler for method: %s", data.get("method"))
         return ServiceResponse(404, "Method not found.")

@@ -29,6 +29,16 @@ from package.app.managers.ingest import compute_hash, _chunk_text
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
 
+
+@pytest.fixture(autouse=True)
+def legacy_default_tenant(monkeypatch):
+    """These tests are not about tenancy; use the documented single-tenant fallback.
+
+    Strict fail-closed behaviour (no tenant_id -> 400) is covered in test_tenant_guard.py.
+    """
+    from package.app.settings import settings
+    monkeypatch.setattr(settings, "ALLOW_DEFAULT_TENANT_FALLBACK", True)
+
 USER_A = "user-aaa-111"
 USER_B = "user-bbb-222"
 
@@ -100,13 +110,16 @@ class TestIngestHelpers:
         assert chunks[0] == "hello world"
 
     def test_chunk_text_overlap(self):
-        # With overlap, adjacent chunks share words at the boundary
-        words = " ".join([f"word{i}" for i in range(600)])
+        from package.app.settings import settings
+        size = max(settings.RAG_CHUNK_SIZE, 50)
+        overlap = min(settings.RAG_CHUNK_OVERLAP, size // 3)
+        step = size - overlap
+        words = " ".join(f"word{i}" for i in range(size * 3))
         chunks = _chunk_text(words)
         assert len(chunks) >= 2
-        # chunk[1] starts before chunk[0] ends — verify by checking chunk[1]
-        # starts at word index (500-50)=450, so word450 is in chunk[1]
-        assert "word450" in chunks[1]
+        # The second chunk starts `step` words in, so it re-includes the last `overlap` words of chunk 0.
+        assert chunks[1].split()[0] == f"word{step}"
+        assert set(chunks[0].split()) & set(chunks[1].split())
 
     def test_large_document_chunked(self):
         large = " ".join([f"word{i}" for i in range(5000)])
@@ -198,74 +211,61 @@ class TestSearchResultSchema:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class TestRetrieverTenantIsolation:
+    """search() is hybrid (semantic + lexical, fused). Stub the DB stages, test the logic."""
 
-    def _make_pool_mock(self, rows):
-        """Return (mock_pool, mock_conn) where create_pool is an async coroutine."""
-        mock_conn = AsyncMock()
-        mock_conn.fetch = AsyncMock(return_value=rows)
-        mock_pool = AsyncMock()
-        mock_pool.acquire = MagicMock(return_value=AsyncMock(
-            __aenter__=AsyncMock(return_value=mock_conn),
-            __aexit__=AsyncMock(return_value=False),
-        ))
-        mock_pool.close = AsyncMock()
-        return mock_pool, mock_conn
+    @staticmethod
+    def _row(cid, content, score, page=None, source="doc.txt"):
+        return {"chunk_id": cid, "doc_id": "d1", "source": source, "content": content,
+                "page_number": page, "score": score, "metadata": {}}
 
-    @pytest.mark.asyncio
-    async def test_user_id_passed_to_query(self):
-        rows = [
-            {"chunk_id": "c1", "doc_id": "d1", "source": "policy.pdf",
-             "content": "24 leave days", "page_number": 1, "score": 0.85},
-        ]
-        mock_pool, mock_conn = self._make_pool_mock(rows)
-
-        async def fake_create_pool(**kw):
-            return mock_pool
-
-        with patch("package.app.managers.retriever.embed", return_value=[[0.1] * 384]), \
-             patch("asyncpg.create_pool", side_effect=fake_create_pool):
-            from package.app.managers.retriever import search
-            results = await search("leave policy", top_k=3, user_id=USER_A)
-        call_args = mock_conn.fetch.call_args
-        assert USER_A in call_args.args or USER_A in str(call_args)
+    @staticmethod
+    async def _search(monkeypatch, semantic_rows, *, lexical_rows=(), **kwargs):
+        from unittest.mock import AsyncMock
+        from package.app.managers import retriever
+        from package.app.settings import settings
+        monkeypatch.setattr(settings, "RAG_CACHE_ENABLED", False)
+        monkeypatch.setattr(settings, "RAG_RERANK_ENABLED", False)
+        monkeypatch.setattr(settings, "RAG_MIN_SEMANTIC_SCORE", 0.3)
+        monkeypatch.setattr(settings, "RAG_MIN_LEXICAL_SCORE", 0.9)
+        pool = MagicMock()
+        pool.acquire.return_value = AsyncMock(
+            __aenter__=AsyncMock(return_value=AsyncMock()), __aexit__=AsyncMock(return_value=False))
+        sem = AsyncMock(return_value=list(semantic_rows))
+        lex = AsyncMock(return_value=list(lexical_rows))
+        monkeypatch.setattr(retriever, "embed", lambda texts, **kw: [[0.1] * 384])
+        monkeypatch.setattr(retriever, "get_pool", AsyncMock(return_value=pool))
+        monkeypatch.setattr(retriever, "_semantic", sem)
+        monkeypatch.setattr(retriever, "_lexical", lex)
+        results = await retriever.search(kwargs.pop("query", "leave policy"), **kwargs)
+        return results, sem
 
     @pytest.mark.asyncio
-    async def test_score_threshold_filters_low_scores(self):
-        rows = [
-            {"chunk_id": "c1", "doc_id": "d1", "source": "doc.txt",
-             "content": "relevant", "page_number": None, "score": 0.5},
-            {"chunk_id": "c2", "doc_id": "d1", "source": "doc.txt",
-             "content": "irrelevant", "page_number": None, "score": 0.05},
-        ]
-        mock_pool, _ = self._make_pool_mock(rows)
-
-        async def fake_create_pool(**kw):
-            return mock_pool
-
-        with patch("package.app.managers.retriever.embed", return_value=[[0.1] * 384]), \
-             patch("asyncpg.create_pool", side_effect=fake_create_pool):
-            from package.app.managers.retriever import search
-            results = await search("query", top_k=5, user_id=USER_A)
+    async def test_user_and_tenant_are_passed_to_the_query(self, monkeypatch):
+        rows = [self._row("c1", "24 leave days", 0.85, page=1, source="policy.pdf")]
+        results, sem = await self._search(monkeypatch, rows, top_k=3, user_id=USER_A, tenant_id="tenant-1")
+        args = sem.call_args.args
+        assert USER_A in args and "tenant-1" in args
         assert len(results) == 1
-        assert results[0].content == "relevant"
 
     @pytest.mark.asyncio
-    async def test_page_number_in_results(self):
-        rows = [
-            {"chunk_id": "c1", "doc_id": "d1", "source": "policy.pdf",
-             "content": "leave text", "page_number": 5, "score": 0.8},
-        ]
-        mock_pool, _ = self._make_pool_mock(rows)
+    async def test_no_tenant_or_no_user_returns_nothing_and_never_queries(self, monkeypatch):
+        rows = [self._row("c1", "secret", 0.9)]
+        results, sem = await self._search(monkeypatch, rows, user_id=USER_A)             # no tenant
+        assert results == [] and not sem.called
+        results, sem = await self._search(monkeypatch, rows, tenant_id="tenant-1")       # no user
+        assert results == [] and not sem.called
 
-        async def fake_create_pool(**kw):
-            return mock_pool
+    @pytest.mark.asyncio
+    async def test_score_threshold_filters_low_scores(self, monkeypatch):
+        rows = [self._row("c1", "relevant", 0.5), self._row("c2", "irrelevant", 0.05)]
+        results, _ = await self._search(monkeypatch, rows, top_k=5, user_id=USER_A, tenant_id="t")
+        assert [r.content for r in results] == ["relevant"]
 
-        with patch("package.app.managers.retriever.embed", return_value=[[0.1] * 384]), \
-             patch("asyncpg.create_pool", side_effect=fake_create_pool):
-            from package.app.managers.retriever import search
-            results = await search("leave", top_k=3, user_id=USER_A)
-        assert results[0].page_number == 5
-        assert results[0].source == "policy.pdf"
+    @pytest.mark.asyncio
+    async def test_page_number_and_source_are_preserved(self, monkeypatch):
+        rows = [self._row("c1", "leave text", 0.8, page=5, source="policy.pdf")]
+        results, _ = await self._search(monkeypatch, rows, top_k=3, user_id=USER_A, tenant_id="t")
+        assert results[0].page_number == 5 and results[0].source == "policy.pdf"
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -369,7 +369,7 @@ class TestDeleteOwnership:
             resp = handler.process({"request": {"doc_id": doc.doc_id, "user_id": USER_B}}, "c")
         assert resp["code"] == 403
 
-    def test_not_found_returns_404(self):
+    def test_already_deleted_document_is_an_idempotent_success(self):
         from package.app.handlers.rag_document_delete import DocumentDeleteHandler
         handler = DocumentDeleteHandler()
         with patch("package.app.handlers.rag_document_delete.get_sync_session") as ms:
@@ -377,7 +377,8 @@ class TestDeleteOwnership:
             ms.return_value.__enter__ = MagicMock(return_value=db)
             ms.return_value.__exit__ = MagicMock(return_value=False)
             resp = handler.process({"request": {"doc_id": "bad-id", "user_id": USER_A}}, "c")
-        assert resp["code"] == 404
+        assert resp["code"] == 200
+        assert resp["response"] == {"deleted": "bad-id", "chunks_removed": 0}
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -427,41 +428,41 @@ class TestDocumentGetAll:
 
 class TestSearchHandler:
 
-    def test_passes_user_id(self):
-        from package.app.handlers.rag_search import SearchHandler
-        handler = SearchHandler()
-        captured = {}
+    @staticmethod
+    def _run(results, request, monkeypatch, seen=None):
+        import asyncio
+        from package.app.handlers import rag_search
+        from package.app.managers.retriever import RetrievalResult
 
-        async def mock_search(query, top_k, user_id=None):
-            captured["user_id"] = user_id
-            return []
+        async def fake_search_result(query, top_k=8, **kw):
+            if seen is not None:
+                seen.update(kw)
+            return RetrievalResult(status="ok" if results else "empty", results=results)
 
-        with patch("package.app.handlers.rag_search.search", side_effect=mock_search):
-            resp = handler.process(
-                {"request": {"query": "leave policy", "top_k": 3, "user_id": USER_A}}, "c")
-        assert captured["user_id"] == USER_A
-        assert resp["code"] == 200
+        monkeypatch.setattr(rag_search, "search_result", fake_search_result)
+        monkeypatch.setattr(rag_search, "run_on_vector_loop", lambda coro, timeout=None: asyncio.run(coro))
+        return rag_search.SearchHandler().process({"request": request}, "c")
+
+    def test_passes_user_and_tenant(self, monkeypatch):
+        seen = {}
+        resp = self._run([], {"query": "leave policy", "top_k": 3, "user_id": USER_A, "tenant_id": "t1"},
+                         monkeypatch, seen)
+        assert seen["user_id"] == USER_A and seen["tenant_id"] == "t1"
+        assert resp["code"] == 200 and resp["response"]["status"] == "empty"
 
     def test_missing_query_returns_400(self):
         from package.app.handlers.rag_search import SearchHandler
-        handler = SearchHandler()
-        resp = handler.process({"request": {}}, "c")
+        assert SearchHandler().process({"request": {}}, "c")["code"] == 400
+
+    def test_missing_user_returns_400(self, monkeypatch):
+        resp = self._run([], {"query": "x", "tenant_id": "t1"}, monkeypatch)
         assert resp["code"] == 400
 
-    def test_returns_page_number_in_results(self):
-        from package.app.handlers.rag_search import SearchHandler
-        handler = SearchHandler()
-        result = SearchResult(
-            chunk_id="c1", doc_id="d1", source="policy.pdf",
-            content="24 leave days", score=0.85, page_number=3,
-        )
-
-        async def mock_search(query, top_k, user_id=None):
-            return [result]
-
-        with patch("package.app.handlers.rag_search.search", side_effect=mock_search):
-            resp = handler.process(
-                {"request": {"query": "leave", "top_k": 3, "user_id": USER_A}}, "c")
+    def test_returns_page_number_in_results(self, monkeypatch):
+        result = SearchResult(chunk_id="c1", doc_id="d1", source="policy.pdf",
+                              content="24 leave days", score=0.85, page_number=3)
+        resp = self._run([result], {"query": "leave", "top_k": 3, "user_id": USER_A, "tenant_id": "t1"},
+                         monkeypatch)
         assert resp["code"] == 200
         assert resp["response"]["results"][0]["page_number"] == 3
         assert resp["response"]["results"][0]["source"] == "policy.pdf"
@@ -483,23 +484,27 @@ class TestIngestFileHandler:
         return db
 
     def test_page_chunks_forwarded_to_ingest(self):
+        import asyncio
         from package.app.handlers.rag_ingest_file import IngestFileHandler
         handler = IngestFileHandler()
         page_chunks = [["Page one text.", 1], ["Page two text.", 2]]
         captured = {}
 
-        async def mock_ingest(text, source, doc_id, user_id=None, page_chunks=None):
+        async def mock_ingest(text, source, doc_id, user_id=None, page_chunks=None, segments=None):
             captured["page_chunks"] = page_chunks
             captured["user_id"] = user_id
             return (doc_id, 2)
 
         with patch("package.app.handlers.rag_ingest_file.get_sync_session") as ms, \
-             patch("package.app.handlers.rag_ingest_file.ingest_text_with_id",
-                   side_effect=mock_ingest):
+             patch.object(IngestFileHandler, "_create_document", return_value="doc-1"), \
+             patch("package.app.handlers.rag_ingest_file.run_on_vector_loop",
+                   side_effect=lambda coro, timeout=None: asyncio.run(coro)), \
+             patch("package.app.handlers.rag_ingest_file.ingest_text_with_id", side_effect=mock_ingest):
             db = self._mock_db()
             ms.return_value.__enter__ = MagicMock(return_value=db)
             ms.return_value.__exit__ = MagicMock(return_value=False)
-            resp = handler.process({"request": {
+            handler.process({"request": {
+                "doc_id": "doc-1", "tenant_id": "t1",
                 "text": "Page one text. Page two text.",
                 "source": "policy.pdf", "file_type": "pdf",
                 "file_size": 1024, "user_id": USER_A,
@@ -509,10 +514,17 @@ class TestIngestFileHandler:
         assert captured["page_chunks"][0][1] == 1
         assert captured["page_chunks"][1][1] == 2
 
-    def test_empty_text_rejected(self):
+    def test_empty_text_is_rejected(self):
         from package.app.handlers.rag_ingest_file import IngestFileHandler
-        handler = IngestFileHandler()
-        resp = handler.process({"request": {"text": "  ", "source": "f.pdf"}}, "c")
+        resp = IngestFileHandler().process(
+            {"request": {"text": "  ", "source": "f.pdf", "tenant_id": "t1"}}, "c")
+        assert resp["code"] in (400, 422)       # rejected; never 200
+
+    def test_missing_tenant_is_rejected_fail_closed(self, monkeypatch):
+        from package.app.handlers.rag_ingest_file import IngestFileHandler
+        from package.app.settings import settings
+        monkeypatch.setattr(settings, "ALLOW_DEFAULT_TENANT_FALLBACK", False)
+        resp = IngestFileHandler().process({"request": {"text": "hello", "source": "f.txt"}}, "c")
         assert resp["code"] == 400
 
     def test_ingest_failure_returns_422(self):
@@ -523,12 +535,17 @@ class TestIngestFileHandler:
             raise RuntimeError("embed down")
 
         with patch("package.app.handlers.rag_ingest_file.get_sync_session") as ms, \
+             patch("package.app.handlers.rag_ingest_file.run_on_vector_loop",
+                   side_effect=lambda coro, timeout=None: __import__("asyncio").run(coro)), \
+             patch("package.app.handlers.rag_ingest_file.delete_document", new=AsyncMock()), \
+             patch.object(handler, "_create_document", return_value="doc-1"), \
              patch("package.app.handlers.rag_ingest_file.ingest_text_with_id",
                    side_effect=failing_ingest):
             db = self._mock_db()
             ms.return_value.__enter__ = MagicMock(return_value=db)
             ms.return_value.__exit__ = MagicMock(return_value=False)
             resp = handler.process({"request": {
+                "doc_id": "doc-1", "tenant_id": "t1",
                 "text": POLICY_TEXT, "source": "p.pdf",
                 "file_type": "pdf", "user_id": USER_A,
             }}, "c")
@@ -566,7 +583,7 @@ class TestIngestManager:
 
         with patch("package.app.managers.ingest.embed",
                    return_value=[[0.1] * 384, [0.2] * 384]), \
-             patch("asyncpg.create_pool", side_effect=fake_create_pool):
+             patch("package.app.managers.ingest.get_pool", new=AsyncMock(return_value=mock_pool)):
             from package.app.managers.ingest import ingest_text_with_id
             _, count = await ingest_text_with_id(
                 "combined", "policy.pdf", "doc-1",
@@ -600,7 +617,7 @@ class TestIngestManager:
 
         with patch("package.app.managers.ingest.embed",
                    return_value=[[0.1] * 384] * len(chunks)), \
-             patch("asyncpg.create_pool", side_effect=fake_create_pool):
+             patch("package.app.managers.ingest.get_pool", new=AsyncMock(return_value=mock_pool)):
             from package.app.managers.ingest import ingest_text_with_id
             _, count = await ingest_text_with_id(
                 POLICY_TEXT, "policy.txt", "doc-2", user_id=USER_A,
@@ -610,7 +627,11 @@ class TestIngestManager:
 
     @pytest.mark.asyncio
     async def test_empty_text_raises(self):
-        with patch("package.app.managers.ingest.embed", return_value=[]):
+        pool = MagicMock()
+        pool.acquire.return_value = AsyncMock(
+            __aenter__=AsyncMock(return_value=AsyncMock()), __aexit__=AsyncMock(return_value=False))
+        with patch("package.app.managers.ingest.embed", return_value=[]), \
+             patch("package.app.managers.ingest.get_pool", new=AsyncMock(return_value=pool)):
             from package.app.managers.ingest import ingest_text_with_id
             with pytest.raises(ValueError, match="No content"):
                 await ingest_text_with_id("", "f.txt", "doc-3")

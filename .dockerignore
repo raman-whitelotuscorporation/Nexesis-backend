@@ -48,3 +48,6 @@ plugin/.agents
 ollama/
 base_python_image/
 frontend/tsconfig.tsbuildinfo
+
+# Generated TLS certificates and keys
+certs/

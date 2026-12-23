@@ -9,6 +9,7 @@ import logging
 import threading
 from typing import Optional
 import asyncpg
+from sharedlib.db.tenant import scope_asyncpg
 from fastembed import TextEmbedding
 from package.app.settings import settings
 
@@ -112,6 +113,7 @@ async def _get_pool_on_owner_loop() -> asyncpg.Pool:
             dsn=settings.PGVECTOR_DSN,
             min_size=settings.VECTOR_POOL_MIN_SIZE,
             max_size=settings.VECTOR_POOL_MAX_SIZE,
+            setup=scope_asyncpg,
         )
         await _init_pgvector(_pool)
     return _pool
@@ -129,6 +131,7 @@ async def get_pool() -> asyncpg.Pool:
 
 async def _init_pgvector(pool: asyncpg.Pool) -> None:
     async with pool.acquire() as conn:
+        await conn.execute("RESET ROLE")  # schema setup must not run tenant-scoped
         await conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
         await conn.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
         await conn.execute(f"""

@@ -96,5 +96,6 @@ async def deactivate_user(
         return {"message": "User not found."}
     if data["code"] == 403:
         return {"message": "Forbidden."}
-    if data["code"] != 204:
-        return data["response"]
+    if data["code"] == 204:
+        return Response(status_code=204)
+    return data["response"]

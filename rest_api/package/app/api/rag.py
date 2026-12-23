@@ -216,9 +216,10 @@ async def ingest_file(
                 s3_key=s3_key,
                 updated_at=datetime.now(timezone.utc),
             ))
-            if raw_for_postgres is not None:
-                db.add(DocumentUploadStaging(doc_id=doc_id, file_data=raw_for_postgres))
             try:
+                await db.flush()  # document row first, for the RLS check
+                if raw_for_postgres is not None:
+                    db.add(DocumentUploadStaging(doc_id=doc_id, file_data=raw_for_postgres))
                 await db.commit()
             except IntegrityError:
                 await db.rollback()

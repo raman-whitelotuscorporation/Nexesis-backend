@@ -52,6 +52,16 @@ class settings:
     CHAT_RATE_LIMIT      = env_int("CHAT_RATE_LIMIT", 20)
     CHAT_RATE_WINDOW     = env_int("CHAT_RATE_WINDOW", 60)
 
+    # Auth abuse protection (separate from the chat limiter above)
+    AUTH_PROTECTION_ENABLED = env_bool("AUTH_PROTECTION_ENABLED", True)
+    LOGIN_IP_LIMIT          = env_int("LOGIN_IP_LIMIT", 30)     # per 5 minutes
+    REGISTER_IP_LIMIT       = env_int("REGISTER_IP_LIMIT", 5)   # per hour
+    REFRESH_IP_LIMIT        = env_int("REFRESH_IP_LIMIT", 60)   # per minute
+    LOCKOUT_MAX_PER_IP      = env_int("LOCKOUT_MAX_PER_IP", 5)
+    LOCKOUT_MAX_PER_ACCOUNT = env_int("LOCKOUT_MAX_PER_ACCOUNT", 20)
+    LOCKOUT_WINDOW_SECONDS  = env_int("LOCKOUT_WINDOW_SECONDS", 900)
+    TURNSTILE_SECRET_KEY    = os.getenv("TURNSTILE_SECRET_KEY", "").strip()
+
     # Redis
     REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
     OTP_EXPIRE_MINUTES = env_int("OTP_EXPIRE_MINUTES", 10)

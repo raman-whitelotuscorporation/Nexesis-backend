@@ -14,6 +14,7 @@ import logging
 from fastapi import APIRouter, Request, Response
 
 from package.app.api.call_service import acall_service
+from package.app.auth import protection
 from package.app.auth.auth_handler import AuthHandler
 from package.app.cache.refresh_token import RefreshTokenCache
 from package.app.schemas import (
@@ -133,6 +134,7 @@ async def get_oauth_code(
 @auth_router.post("/register", status_code=201)
 async def register(
     req: RegisterRequestSchema,
+    request: Request,
     response: Response,
 ) -> RegisterResponseSchema | BaseResponseSchema:
     """
@@ -145,10 +147,16 @@ async def register(
       → gateway: AuthHandler.make_tokens() — JWT issued HERE only
       → return {access_token, refresh_token, user}
     """
+    blocked = await protection.check_ip_limit(
+        request, "register", settings.REGISTER_IP_LIMIT, 3600
+    ) or await protection.check_captcha(request, req.captcha_token)
+    if blocked:
+        return blocked
+
     data = await acall_service(
         request_data={
             "method": "user_create",
-            "request": req.model_dump(),
+            "request": req.model_dump(exclude={"captcha_token"}),
         },
         destination=settings.EXCHANGE_USER,
         source=settings.EXCHANGE_REST_API,
@@ -184,6 +192,7 @@ async def register(
 @auth_router.post("/login")
 async def login(
     req: LoginRequestSchema,
+    request: Request,
     response: Response,
 ) -> LoginResponseSchema | BaseResponseSchema:
     """
@@ -196,6 +205,13 @@ async def login(
       → gateway: AuthHandler.make_tokens() — JWT issued HERE only
       → return {access_token, refresh_token, user}
     """
+    blocked = (
+        await protection.check_ip_limit(request, "login", settings.LOGIN_IP_LIMIT, 300)
+        or await protection.reserve_login_attempt(request, req.email)
+    )
+    if blocked:
+        return blocked
+
     data = await acall_service(
         request_data={
             "method": "login",
@@ -205,6 +221,8 @@ async def login(
         source=settings.EXCHANGE_REST_API,
     )
     response.status_code = data["code"]
+    if data["code"] == 200 or data["code"] >= 500:
+        await protection.release_login_attempt(request, req.email, data["code"] == 200)
     if data["code"] != 200:
         return {"message": "Invalid email or password."}
 
@@ -242,6 +260,10 @@ async def refresh_token(
     POST /api/auth/refresh
     Accepts refresh token from JSON body (legacy) or wl_refresh HttpOnly cookie.
     """
+    blocked = await protection.check_ip_limit(request, "refresh", settings.REFRESH_IP_LIMIT, 60)
+    if blocked:
+        return blocked
+
     # Resolve refresh token: body takes precedence, cookie is fallback
     rt: str | None = None
     if req and req.refresh_token:

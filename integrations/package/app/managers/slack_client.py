@@ -61,6 +61,15 @@ def _headers(token: str = "") -> dict:
     return headers
 
 
+def _retry_after_seconds(response: httpx.Response) -> int:
+    """Parse Retry-After defensively: it may be missing or an HTTP-date, not an int."""
+    headers = getattr(response, "headers", None) or {}
+    try:
+        return max(1, int(str(headers.get("Retry-After", "1")).strip()))
+    except (TypeError, ValueError):
+        return 1
+
+
 def _check_slack_body(response: httpx.Response, capability: str) -> dict:
     """Read JSON body, raise typed errors before raise_for_status.
 
@@ -69,7 +78,7 @@ def _check_slack_body(response: httpx.Response, capability: str) -> dict:
     Retry-After is available before we raise.
     """
     # Slack 429 comes with a Retry-After header; parse body if possible.
-    retry_after = int(response.headers.get("Retry-After", "1"))
+    retry_after = _retry_after_seconds(response)
     if response.status_code == 429:
         raise SlackRateLimitedError(retry_after)
 

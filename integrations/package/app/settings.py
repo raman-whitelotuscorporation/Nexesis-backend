@@ -86,6 +86,13 @@ class settings:
     MCP_SERVER_URL       = os.getenv("MCP_SERVER_URL", "")
     MCP_AUTH_SERVER_URL  = os.getenv("MCP_AUTH_SERVER_URL", "")
     GMAIL_MCP_REDIRECT_URI = os.getenv("GMAIL_MCP_REDIRECT_URI", "")
+    # Lifetime of the NexesisAI access token handed to MCP clients (60s..24h).
+    MCP_ACCESS_TOKEN_TTL_SECONDS = max(60, min(86400, int(os.getenv("MCP_ACCESS_TOKEN_TTL_SECONDS", "3600"))))
+    # Comma-separated EXACT redirect URIs an MCP client may use. Anything else is rejected.
+    MCP_ALLOWED_REDIRECT_URIS = os.getenv(
+        "MCP_ALLOWED_REDIRECT_URIS",
+        "https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback",
+    )
 
     # CORS
     ALLOWED_HOSTS = os.getenv("ALLOWED_HOSTS", "http://localhost:3000")

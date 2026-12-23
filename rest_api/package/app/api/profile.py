@@ -84,5 +84,6 @@ async def change_password(
         return {"message": "Invalid current password."}
     if data["code"] == 404:
         return {"message": "User not found."}
-    if data["code"] != 204:
-        return data["response"]
+    if data["code"] == 204:
+        return Response(status_code=204)
+    return data["response"]

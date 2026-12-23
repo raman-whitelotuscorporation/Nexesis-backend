@@ -1,5 +1,6 @@
 workflow:
   rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'   # MR pipelines: security jobs only (see mcp_* jobs)
     - if: '$CI_COMMIT_BRANCH == "main"'
     - when: never
 
@@ -57,7 +58,7 @@ source_validate:
     # `bash -n a b c` only syntax-checks the FIRST file, so check each one.
     - |
       for f in ops/configure-host.sh ops/install-cloudwatch-agent.sh ops/create-cloudwatch-alarms.sh \
-               ops/deploy_prod.sh ops/preflight.sh ops/healthcheck.sh; do
+               ops/deploy_prod.sh ops/preflight.sh ops/healthcheck.sh ops/gen_certs.sh; do
         bash -n "$f"
       done
     - test -s ops/rabbitmq.conf
@@ -67,13 +68,85 @@ source_validate:
         # .env.prod only exists on the server; compose requires the file to exist.
         touch .env.prod
         rc=0
-        ECR_REGISTRY=x TAG=x RABBIT_USER=x RABBIT_PASS=x POSTGRES_USER=x POSTGRES_PASSWORD=x POSTGRES_DB=x \
+        ECR_REGISTRY=x TAG=x RABBIT_USER=x RABBIT_PASS=x REDIS_PASSWORD=x POSTGRES_USER=x POSTGRES_PASSWORD=x POSTGRES_DB=x \
           docker compose --env-file /dev/null -f docker-compose.prod.yaml config -q || rc=$?
         rm -f .env.prod
         exit "$rc"
       fi
   only:
     - main
+
+# ── MCP security gate ─────────────────────────────────────────────────────────
+# Runs in the `validate` stage, so a failure here stops every build/push/deploy job below.
+# Runs on merge requests (so problems are caught BEFORE merge) and on main.
+
+.mcp_rules: &mcp_rules
+  - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  - if: '$CI_COMMIT_BRANCH == "main"'
+
+# Security regression tests for the MCP server + its OAuth login (redirect_uri allow-list, PKCE,
+# token audience/kind checks, 401 discovery) and the gateway's refusal of MCP-audience tokens.
+mcp_security_tests:
+  stage: validate
+  tags:
+    - local
+  rules: *mcp_rules
+  variables:
+    APP_ENV: development
+    UV_CACHE_DIR: $CI_PROJECT_DIR/.uv-cache
+  cache:
+    key: uv-cache
+    paths:
+      - .uv-cache/
+  script:
+    - python3 -m venv .ci-venv && .ci-venv/bin/pip install --quiet uv
+    - export PATH="$CI_PROJECT_DIR/.ci-venv/bin:$PATH"
+    - |
+      (cd integrations \
+        && UV_PROJECT_ENVIRONMENT="$CI_PROJECT_DIR/.venv-integrations" uv sync --frozen --extra dev \
+        && PYTHONPATH=. "$CI_PROJECT_DIR/.venv-integrations/bin/python" -m pytest package/tests -q)
+    - |
+      (cd rest_api \
+        && UV_PROJECT_ENVIRONMENT="$CI_PROJECT_DIR/.venv-rest-api" uv sync --frozen --extra dev \
+        && PYTHONPATH=. "$CI_PROJECT_DIR/.venv-rest-api/bin/python" -m pytest package/tests/test_mcp_token_isolation.py -q)
+    # The scanner gate has its own unit tests (fail-closed behaviour, allow-list expiry).
+    - "$CI_PROJECT_DIR/.venv-integrations/bin/python -m pytest ops/mcp_scan/tests -q"
+
+# Scan every tool NexesisAI exposes over MCP with Cisco's mcp-scanner (https://github.com/cisco-ai-defense/mcp-scanner).
+# Offline YARA analyzer by default: no API key, and no tool metadata leaves the runner.
+# mcp-scanner exits 0 even on findings, so ops/mcp_scan/gate.py decides pass/fail (fail-closed).
+mcp_scan:
+  stage: validate
+  tags:
+    - local
+  rules: *mcp_rules
+  variables:
+    MCP_SCANNER_VERSION: "4.8.9"        # pinned: bump deliberately, review the changelog
+    # MCP_SCAN_ANALYZERS: "yara"         # default. Adding api/llm analyzers sends tool metadata to third parties.
+    UV_CACHE_DIR: $CI_PROJECT_DIR/.uv-cache
+  cache:
+    key: uv-cache
+    paths:
+      - .uv-cache/
+  script:
+    - python3 -m venv .ci-venv && .ci-venv/bin/pip install --quiet uv
+    - export PATH="$CI_PROJECT_DIR/.ci-venv/bin:$PATH"
+    # 1) install the pinned scanner in its own environment
+    - uv venv --quiet .venv-scan && uv pip install --quiet --python .venv-scan/bin/python "cisco-ai-mcp-scanner==${MCP_SCANNER_VERSION}"
+    - export MCP_SCANNER_BIN="$CI_PROJECT_DIR/.venv-scan/bin/mcp-scanner"
+    # 2) prove the scanner still flags a known-malicious tool (otherwise a "pass" means nothing)
+    - python3 ops/mcp_scan/gate.py --self-test
+    # 3) export the full tool catalogue (live plugin registry + static fallback) without starting any server
+    - (cd chat && UV_PROJECT_ENVIRONMENT="$CI_PROJECT_DIR/.venv-chat" uv sync --frozen)
+    - .venv-chat/bin/python ops/mcp_scan/export_mcp_tools.py --out mcp-tools.json
+    # 4) scan + gate. Fails the pipeline on HIGH/MEDIUM/UNKNOWN findings, scan errors or a partial catalogue.
+    - python3 ops/mcp_scan/gate.py --tools mcp-tools.json --report mcp-scan-report.json
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - mcp-tools.json
+      - mcp-scan-report.json
 
 # ── Build & Push ──────────────────────────────────────────────────────────────
 
@@ -175,6 +248,7 @@ build_frontend:
     - docker buildx build --platform linux/amd64
       --build-arg NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
       --build-arg NEXT_PUBLIC_DOCS_URL=$NEXT_PUBLIC_DOCS_URL
+      --build-arg NEXT_PUBLIC_TURNSTILE_SITE_KEY=$NEXT_PUBLIC_TURNSTILE_SITE_KEY
       -f frontend/Dockerfile
       -t $ECR_REGISTRY/$REPO:frontend-$TAG
       -t $ECR_REGISTRY/$REPO:frontend-latest
@@ -220,8 +294,8 @@ deploy:
     - ssh $SSH_OPTS ubuntu@"$EC2_HOST" "sudo mkdir -p /home/ubuntu/app/ops /home/ubuntu/app/nginx && sudo chown ubuntu:ubuntu /home/ubuntu/app/ops /home/ubuntu/app/nginx && sudo chmod 0755 /home/ubuntu/app/ops && { [ ! -d /home/ubuntu/app/ops/rabbitmq.conf ] || sudo rm -rf /home/ubuntu/app/ops/rabbitmq.conf; } && test -w /home/ubuntu/app/ops"
     - scp $SSH_OPTS docker-compose.prod.yaml ubuntu@"$EC2_HOST":~/app/docker-compose.prod.yaml
     - scp $SSH_OPTS nginx/nginx.conf ubuntu@"$EC2_HOST":~/app/nginx/nginx.conf
-    - scp $SSH_OPTS ops/deploy_prod.sh ops/preflight.sh ops/healthcheck.sh ops/rabbitmq.conf ops/configure-host.sh ops/install-cloudwatch-agent.sh ops/create-cloudwatch-alarms.sh ops/cloudwatch-agent.json ubuntu@"$EC2_HOST":~/app/ops/
-    - ssh $SSH_OPTS ubuntu@"$EC2_HOST" "cd ~/app && chmod +x ops/*.sh && chmod 0644 ops/rabbitmq.conf && ECR_REGISTRY='$ECR_REGISTRY' TAG='$TAG' AWS_REGION='$AWS_REGION' bash ops/deploy_prod.sh"
+    - scp $SSH_OPTS ops/deploy_prod.sh ops/preflight.sh ops/healthcheck.sh ops/gen_certs.sh ops/rabbitmq.conf ops/rabbitmq-tls.conf ops/rls.sql ops/configure-host.sh ops/install-cloudwatch-agent.sh ops/create-cloudwatch-alarms.sh ops/cloudwatch-agent.json ubuntu@"$EC2_HOST":~/app/ops/
+    - ssh $SSH_OPTS ubuntu@"$EC2_HOST" "cd ~/app && chmod +x ops/*.sh && chmod 0644 ops/rabbitmq.conf ops/rabbitmq-tls.conf && ECR_REGISTRY='$ECR_REGISTRY' TAG='$TAG' AWS_REGION='$AWS_REGION' bash ops/deploy_prod.sh"
   only:
     - main
   needs:

@@ -43,3 +43,7 @@ htmlcov/
 # IDE
 .vscode/
 .idea/
+
+# Generated TLS certificates and keys
+certs/
+zap-reports/

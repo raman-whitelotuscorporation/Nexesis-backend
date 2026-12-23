@@ -5,7 +5,7 @@ Streamable HTTP transport at /mcp.
 
 Implements:
   initialize                          — capabilities + skills extension
-  tools/list                          — 16 tools with securitySchemes
+  tools/list                          — live tool catalog (static fallback) with securitySchemes
   tools/call                          — executes tool, returns content + structuredContent + _meta
   skills/list / skills/get            — skill catalog with SHA-256 digests
   resources/read                      — skill files + ui:// widget HTML
@@ -37,6 +37,9 @@ _UI_ROOT     = pathlib.Path("/opt/app/package/app/mcp/ui")
 _schema_cache: list[dict] = []
 _schema_cache_ts: float = 0.0
 _SCHEMA_CACHE_TTL = 60.0  # seconds
+
+# Tools that never touch user data and may run without a login.
+_PUBLIC_TOOLS = frozenset({"get_current_datetime", "calculate"})
 
 
 async def _get_tools() -> list[dict]:
@@ -97,7 +100,12 @@ def _extract_identity(request: Request) -> dict[str, str]:
             token,
             settings.JWT_SECRET_KEY,
             algorithms=[settings.JWT_ALGORITHM],
+            # A token that carries an audience must be addressed to THIS server.
+            audience=settings.MCP_SERVER_URL or None,
         )
+        # Only access tokens are accepted; a refresh token must never authorize tool calls.
+        if payload.get("kind") != "access":
+            return {"user_id": "", "user_role": "MEMBER", "tenant_id": ""}
         user_id = payload.get("sub", "")
         if not isinstance(user_id, str) or not user_id.strip():
             return {"user_id": "", "user_role": "MEMBER", "tenant_id": ""}
@@ -196,12 +204,39 @@ async def mcp_endpoint(request: Request):
 
     identity = _extract_identity(request)
 
+    # MCP authorization: a protected tool call without a valid token must be answered
+    # with HTTP 401 + WWW-Authenticate. That is what makes an MCP client (e.g. Claude)
+    # start the OAuth login; a 200 "isError" reply would leave the user stuck.
+    if not identity["user_id"] and _needs_auth(body):
+        return _unauthorized()
+
     if isinstance(body, list):
         results = [await _handle_message(msg, **identity) for msg in body]
         return JSONResponse(results)
 
     result = await _handle_message(body, **identity)
     return JSONResponse(result)
+
+
+def _needs_auth(body: Any) -> bool:
+    msgs = body if isinstance(body, list) else [body]
+    for msg in msgs:
+        if not isinstance(msg, dict) or msg.get("method") != "tools/call":
+            continue
+        params = msg.get("params")
+        name = params.get("name", "") if isinstance(params, dict) else ""
+        if name not in _PUBLIC_TOOLS:
+            return True
+    return False
+
+
+def _unauthorized() -> JSONResponse:
+    metadata = f"{settings.MCP_SERVER_URL}/.well-known/oauth-protected-resource"
+    return JSONResponse(
+        _err(None, -32001, "Authentication required"),
+        status_code=401,
+        headers={"WWW-Authenticate": f'Bearer resource_metadata="{metadata}"'},
+    )
 
 
 async def _handle_message(
@@ -259,7 +294,7 @@ async def _handle_message(
         if tool_name not in known:
             return _err(id_, -32601, f"Unknown tool: {tool_name}")
 
-        if not user_id and tool_name not in {"get_current_datetime", "calculate"}:
+        if not user_id and tool_name not in _PUBLIC_TOOLS:
             return _ok(id_, {
                 "content": [{"type": "text", "text": "Authentication required."}],
                 "isError": True,

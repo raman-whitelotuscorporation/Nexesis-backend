@@ -89,9 +89,6 @@ async def _check_rate_limit(user_id: str) -> tuple[bool, int]:
 
 _ROUTES = {
     "/chat":         settings.CHAT_SERVICE_URL,
-    "/session":      settings.SESSION_SERVICE_URL,
-    "/rag":          settings.RAG_SERVICE_URL,
-    "/user":         settings.USER_SERVICE_URL,
     "/integrations": settings.INTEGRATIONS_SERVICE_URL,
 }
 

@@ -9,6 +9,7 @@ from sqlalchemy import func, select, delete
 from sqlalchemy.exc import IntegrityError
 
 from sharedlib.base import BaseHandler
+from sharedlib.db.tenant import tenant_scope
 from sharedlib.db.models import (
     User,
     Organization,
@@ -225,7 +226,9 @@ class OrganizationInviteHandler(BaseHandler):
             if not _actor_is_admin(db, tenant_id, actor_id):
                 return ServiceResponse(403, "Organization administrator permission required")
 
-            existing_user = db.execute(select(User).where(User.email == email)).scalars().first()
+            # Emails are unique across workspaces, so this lookup must not be tenant-scoped.
+            with tenant_scope(None), get_sync_session() as global_db:
+                existing_user = global_db.execute(select(User).where(User.email == email)).scalars().first()
             if existing_user:
                 if existing_user.is_active and existing_user.tenant_id == tenant_id:
                     return ServiceResponse(409, "This person is already a workspace member")
