@@ -10,7 +10,7 @@
     "url": "http://localhost:8006"
   },
   "homepage": "http://localhost:8006",
-  "repository": "https://gitlab.com/sunilkunkekar/Nexesis_AI",
+  "repository": "https://gitlab.com/sunilkunkekar/whitelotus_ai",
   "license": "MIT",
   "keywords": ["gmail", "google-drive", "google-calendar", "jira", "slack", "microsoft-teams", "knowledge-base", "office"],
   "extensions": {
