@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
   "mcpServers": {
-    "whitelotus-integrations": {
+    "nexesis-integrations": {
       "type": "streamable-http",
       "url": "http://localhost:8006/mcp"
     }

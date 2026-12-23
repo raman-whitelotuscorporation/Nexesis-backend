@@ -2,7 +2,7 @@
 name = "chat"
 requires-python = ">=3.12"
 version = "0.0.0"
-description = "Chat service for Whitelotus AI"
+description = "Chat service for Nexesis"
 dependencies = [
     "tzdata>=2024.1",
     "fastapi[standard]==0.163.1",

@@ -1,4 +1,4 @@
-"""Jira Plugin — Whitelotus AI"""
+"""Jira Plugin — Nexesis"""
 from __future__ import annotations
 import httpx
 from sharedlib.http_client import scoped_request_client

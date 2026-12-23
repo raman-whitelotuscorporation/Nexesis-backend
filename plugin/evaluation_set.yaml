@@ -1,4 +1,4 @@
-# Whitelotus AI Plugin — Evaluation Set
+# Nexesis Plugin — Evaluation Set
 # Spec §: "Keep your evaluation prompts and results throughout development"
 # Run this set after every change to tool names, descriptions, schemas, or annotations.
 
@@ -14,9 +14,9 @@
 ## GMAIL — READ
 
 ### DIRECT-01
-prompt: "Find my latest email from Rahul about the Whitelotus deployment and summarize the action items."
+prompt: "Find my latest email from Rahul about the Nexesis deployment and summarize the action items."
 expected_tool: gmail_search
-expected_args: {sender: "Rahul", subject: "Whitelotus deployment", sort: "latest"}
+expected_args: {sender: "Rahul", subject: "Nexesis deployment", sort: "latest"}
 category: DIRECT
 
 ### DIRECT-02
@@ -38,9 +38,9 @@ expected_args: {sender: "Rahul"}
 category: INDIRECT
 
 ### INDIRECT-02
-prompt: "Any emails about the Whitelotus project?"
+prompt: "Any emails about the Nexesis project?"
 expected_tool: gmail_search
-expected_args: {subject: "Whitelotus"}
+expected_args: {subject: "Nexesis"}
 category: INDIRECT
 
 ### FOLLOW_UP-01
@@ -194,9 +194,9 @@ category: DIRECT
 note: "Tests full spec §16 multi-step agent flow"
 
 ### MULTI-02
-prompt: "Check emails from the last 7 days related to Whitelotus, summarize issues, and draft replies for important ones."
+prompt: "Check emails from the last 7 days related to Nexesis, summarize issues, and draft replies for important ones."
 expected_tools_sequence:
-  1. gmail_search(subject="Whitelotus")
+  1. gmail_search(subject="Nexesis")
   2. LLM analyzes
   3. gmail_draft for each important email
 category: DIRECT

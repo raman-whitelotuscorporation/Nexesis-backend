@@ -86,7 +86,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="Whitelotus — Chat Service",
+    title="Nexesis — Chat Service",
     version="1.0.0",
     lifespan=lifespan,
     docs_url="/docs" if settings.DEVELOP else None,

@@ -1,5 +1,5 @@
 """
-Base Plugin Interface — Whitelotus AI
+Base Plugin Interface — Nexesis
 
 Every plugin implements this abstract class.
 This gives the agent a uniform interface regardless of which

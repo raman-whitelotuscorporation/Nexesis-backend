@@ -28,7 +28,7 @@ class settings:
     POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "postgres")
     POSTGRES_HOST = os.getenv("POSTGRES_HOST", "postgres")
     POSTGRES_PORT = os.getenv("POSTGRES_PORT", "5432")
-    POSTGRES_DB = os.getenv("POSTGRES_DB", "whitelotus")
+    POSTGRES_DB = os.getenv("POSTGRES_DB", "nexesis")
 
     # D5 FIX: Ollama local inference base URL
     OLLAMA_BASE_URL        = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
@@ -50,7 +50,7 @@ class settings:
     MODEL_NAME_SIMPLE     = os.getenv("MODEL_NAME_SIMPLE", MODEL_NAME).strip() or MODEL_NAME
     MODEL_NAME_MEDIUM     = os.getenv("MODEL_NAME_MEDIUM", MODEL_NAME).strip() or MODEL_NAME
     MODEL_NAME_COMPLEX    = os.getenv("MODEL_NAME_COMPLEX", MODEL_NAME).strip() or MODEL_NAME
-    AUTO_ROUTER_MODEL_ALIAS = os.getenv("AUTO_ROUTER_MODEL_ALIAS", "whitelotus-auto").strip() or "whitelotus-auto"
+    AUTO_ROUTER_MODEL_ALIAS = os.getenv("AUTO_ROUTER_MODEL_ALIAS", "nexesis-auto").strip() or "nexesis-auto"
     # The agent (planner) model decides one step at a time through native tool calling.
     # It is called directly through LiteLLM and never goes through the answer Auto Router.
     PLANNER_MODEL = os.getenv("PLANNER_MODEL", "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b"

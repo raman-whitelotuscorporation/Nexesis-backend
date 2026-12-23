@@ -1,28 +1,28 @@
 dependencies:
   tools:
     - type: "mcp"
-      value: "whitelotus-integrations"
+      value: "nexesis-integrations"
       description: "Search Gmail inbox by sender and subject"
       transport: "streamable_http"
       url: "http://localhost:8006/mcp"
       tool: "gmail_search"
 
     - type: "mcp"
-      value: "whitelotus-integrations"
+      value: "nexesis-integrations"
       description: "List recent unread emails from Gmail inbox"
       transport: "streamable_http"
       url: "http://localhost:8006/mcp"
       tool: "gmail_read_inbox"
 
     - type: "mcp"
-      value: "whitelotus-integrations"
+      value: "nexesis-integrations"
       description: "Create an email draft for user review before sending"
       transport: "streamable_http"
       url: "http://localhost:8006/mcp"
       tool: "gmail_draft"
 
     - type: "mcp"
-      value: "whitelotus-integrations"
+      value: "nexesis-integrations"
       description: "Send an email via Gmail after user approval"
       transport: "streamable_http"
       url: "http://localhost:8006/mcp"

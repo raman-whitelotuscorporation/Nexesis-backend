@@ -1,5 +1,5 @@
 """
-Email Plugin — Whitelotus AI
+Email Plugin — Nexesis
 
 Gmail capabilities:
     READ
@@ -1428,14 +1428,14 @@ def _extract_natural_topic(
         Find emails related to my project.
             -> project
 
-        Find emails about the Whitelotus project.
-            -> Whitelotus project
+        Find emails about the Nexesis project.
+            -> Nexesis project
 
-        Find emails related to whitelotus_ai.
-            -> whitelotus_ai
+        Find emails related to nexesis_ai.
+            -> nexesis_ai
 
-        What is the issue with whitelotus_ai?
-            -> issue whitelotus_ai
+        What is the issue with nexesis_ai?
+            -> issue nexesis_ai
 
         How many emails did Chandni send about deployment?
             -> Chandni deployment
@@ -2065,14 +2065,14 @@ def _query_and_topic(
         Find emails related to my project.
             -> project
 
-        Find emails about the Whitelotus project.
-            -> Whitelotus project
+        Find emails about the Nexesis project.
+            -> Nexesis project
 
-        Find emails related to whitelotus_ai.
-            -> whitelotus_ai
+        Find emails related to nexesis_ai.
+            -> nexesis_ai
 
-        What is the issue with whitelotus_ai?
-            -> issue whitelotus_ai
+        What is the issue with nexesis_ai?
+            -> issue nexesis_ai
 
         Show me my unread emails.
             -> is:unread
@@ -2080,10 +2080,10 @@ def _query_and_topic(
         Find emails with PDF attachments.
             -> has:attachment filename:pdf
 
-        Show me emails from last week related to Whitelotus.
+        Show me emails from last week related to Nexesis.
             -> after:<previous-week>
                before:<current-week>
-               Whitelotus
+               Nexesis
 
         Summarise all emails.
             -> in:anywhere
@@ -2547,7 +2547,7 @@ def _is_gmail_analysis_request(
 
         summarise all emails
         summarize emails about deployment
-        what is the issue with whitelotus_ai
+        what is the issue with nexesis_ai
         what problems are mentioned in my emails
         what did Chandni say about the project
         analyze my emails about the release
@@ -2595,13 +2595,13 @@ def _build_query_variants(
 
     Example:
 
-        Find emails about the Whitelotus project
+        Find emails about the Nexesis project
 
     Primary:
-        Whitelotus project
+        Nexesis project
 
     Fallback:
-        Whitelotus
+        Nexesis
 
     This prevents a harmless generic word such as "project" from causing
     an unnecessary zero-result response.
@@ -2807,8 +2807,8 @@ class EmailPlugin(BasePlugin):
                     "syntax. Understands requests such as "
                     "'show my unread emails', "
                     "'find emails related to my project', "
-                    "'find emails about whitelotus_ai', "
-                    "'what is the issue with whitelotus_ai', "
+                    "'find emails about nexesis_ai', "
+                    "'what is the issue with nexesis_ai', "
                     "'summarize my emails about deployment', "
                     "'emails from Chandni last week', "
                     "'emails with PDF attachments'."

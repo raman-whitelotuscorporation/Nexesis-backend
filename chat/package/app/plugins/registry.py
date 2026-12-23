@@ -1,5 +1,5 @@
 """
-Plugin Registry — Whitelotus AI
+Plugin Registry — Nexesis
 
 Central registry that:
   1. Holds all registered plugins

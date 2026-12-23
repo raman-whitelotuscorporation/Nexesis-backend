@@ -1,16 +1,14 @@
 <p align="center">
-  <img src="frontend/public/logo.png" alt="WhiteLotusAI logo" width="104" />
+  <img src="frontend/public/logo.png" alt="Nexesis logo" width="104" />
 </p>
  
-<h1 align="center">WhiteLotusAI</h1>
+<h1 align="center">Nexesis</h1>
 
 <p align="center">
   <strong>A unified AI assistant for conversations, knowledge-base retrieval, and connected work tools.</strong>
 </p>
 
 <p align="center">
-  <a href="https://gitlab.com/sunilkunkekar/whitelotus_ai">GitLab Repository</a>
-  ·
   <a href="docs/docs/index.md">Product & Engineering Documentation</a>
 </p>
 
@@ -18,7 +16,7 @@
 
 ## Overview
 
-**WhiteLotusAI** is an AI assistant application built around a browser-based chat workspace, an application-managed knowledge base, and integrations with productivity and collaboration platforms.
+**Nexesis** is an AI assistant application built around a browser-based chat workspace, an application-managed knowledge base, and integrations with productivity and collaboration platforms.
 
 The application combines a **Next.js frontend** with a set of **Python services**. A FastAPI gateway provides the browser-facing API, the Chat service orchestrates assistant requests through LangGraph, and RabbitMQ connects the gateway to the User, Session, and RAG workers. PostgreSQL with pgvector provides relational and vector storage. The Integrations service contains provider clients, OAuth-related routes, webhook handlers, and an MCP endpoint.
 
@@ -30,7 +28,7 @@ The language-model provider and model are selected through server-side configura
 
 The following image is the application preview included in the repository.
 
-![WhiteLotusAI chat workspace](frontend/public/app-preview.png)
+![Nexesis chat workspace](frontend/public/app-preview.png)
 
 ## Current capabilities
 
@@ -115,7 +113,7 @@ These interfaces require the corresponding provider and server configuration bef
 
 ## Architecture
 
-WhiteLotusAI is split into HTTP-facing services and RabbitMQ-consuming workers.
+Nexesis is split into HTTP-facing services and RabbitMQ-consuming workers.
 
 ```mermaid
 flowchart TB
@@ -213,7 +211,7 @@ The User, Session, and RAG entry points are RabbitMQ consumers in the inspected 
 ## Repository layout
 
 ```text
-whitelotus_ai/
+nexesis_ai/
 ├── frontend/                 # Next.js application
 │   ├── public/               # Logo and application preview
 │   └── src/                  # Routes, components, hooks, API client, and types
@@ -259,8 +257,8 @@ For running Python services and tests outside Docker:
 ### 1. Clone the repository
 
 ```bash
-git clone https://gitlab.com/sunilkunkekar/whitelotus_ai.git
-cd whitelotus_ai
+git clone https://gitlab.com/sunilkunkekar/nexesis_ai.git
+cd nexesis_ai
 ```
 
 ### 2. Create the environment file
@@ -338,7 +336,7 @@ Open the application at **http://localhost:3000**.
 | URL | Service |
 | --- | --- |
 | `http://localhost:3000` | Next.js application (after starting the frontend separately) |
-| `http://localhost:3001` | WhiteLotusAI documentation site |
+| `http://localhost:3001` | Nexesis documentation site |
 | `http://localhost:8000/api/health` | REST API gateway health endpoint |
 | `http://localhost:8000/api/docs` | Gateway OpenAPI UI when `DEVELOP=true` |
 | `http://localhost:15672` | RabbitMQ management interface in the local Compose configuration |
@@ -438,6 +436,6 @@ The repository's Zensical documentation source is under `docs/docs/`. The most r
 ---
 
 <p align="center">
-  <strong>WhiteLotusAI</strong><br />
+  <strong>Nexesis</strong><br />
   <sub>Product and engineering documentation maintained alongside the source code.</sub>
 </p>

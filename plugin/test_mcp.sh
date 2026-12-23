@@ -1,5 +1,5 @@
 #!/bin/bash
-# Whitelotus AI — MCP Server Test Script
+# Nexesis — MCP Server Test Script
 # Spec: "Use MCP Inspector to list and call tools directly"
 # Usage: ./plugin/test_mcp.sh
 
@@ -8,7 +8,7 @@ set -e
 MCP_URL="${MCP_URL:-http://localhost:8006/mcp}"
 
 echo "================================================"
-echo " Whitelotus AI — MCP Server Test"
+echo " Nexesis — MCP Server Test"
 echo " Endpoint: $MCP_URL"
 echo "================================================"
 echo ""

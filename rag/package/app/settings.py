@@ -12,9 +12,9 @@ class settings:
     POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "postgres")
     POSTGRES_HOST = os.getenv("POSTGRES_HOST", "postgres")
     POSTGRES_PORT = os.getenv("POSTGRES_PORT", "5432")
-    POSTGRES_DB = os.getenv("POSTGRES_DB", "whitelotus")
+    POSTGRES_DB = os.getenv("POSTGRES_DB", "nexesis")
 
-    PGVECTOR_DSN = os.getenv("PGVECTOR_DSN", "postgresql://postgres:postgres@postgres:5432/whitelotus")
+    PGVECTOR_DSN = os.getenv("PGVECTOR_DSN", "postgresql://postgres:postgres@postgres:5432/nexesis")
     PGVECTOR_TABLE = os.getenv("PGVECTOR_TABLE", "document_chunks")
     EMBED_MODEL = os.getenv("EMBED_MODEL", "BAAI/bge-small-en-v1.5")
     EMBED_DIM = int(os.getenv("EMBED_DIM", "384"))

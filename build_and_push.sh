@@ -8,7 +8,7 @@ TAG="${TAG:-latest}"
 ECR_REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
 
 SERVICES=(chat)
-REPO="whitelotus-ai"
+REPO="nexesis-ai"
 
 # ── ECR Login ─────────────────────────────────────────────────────────────────
 echo "Logging in to ECR..."

@@ -1,5 +1,5 @@
 """
-Rate Limiter — Whitelotus AI
+Rate Limiter — Nexesis
 
 Sliding-window rate limiting per (user_id, plugin_name, tool_name).
 Uses Redis INCR + EXPIRE for an approximate sliding window.

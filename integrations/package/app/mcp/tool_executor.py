@@ -1,5 +1,5 @@
 """
-MCP Tool Executor — Whitelotus AI
+MCP Tool Executor — Nexesis
 
 Routes all plugin tool calls through the chat service internal dispatch
 endpoint (POST /api/chat-svc/internal/dispatch/call) so that every MCP

@@ -194,7 +194,7 @@ class TestD3CapabilityRouting:
 
         async def _fake_invoke(messages, *, max_tokens, temperature, fallback):
             llm_calls.append({"messages": messages, "temperature": temperature})
-            return AIMessage(content="WhiteLotus AI can search your Gmail, Google Drive, ...")
+            return AIMessage(content="Nexesis can search your Gmail, Google Drive, ...")
 
         with patch.object(nodes, "_llm_invoke", _fake_invoke):
             state = {

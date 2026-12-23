@@ -69,7 +69,7 @@ package/app/
 | Variable | Default | Description |
 |---|---|---|
 | `OLLAMA_BASE_URL` | `http://host.docker.internal:11434` | Ollama endpoint |
-| `MODEL_NAME` | `whitelotus` | Ollama model name |
+| `MODEL_NAME` | `nexesis` | Ollama model name |
 | `RAG_SERVICE_URL` | `http://rag:8004` | RAG service URL |
 | `MAX_HISTORY_MESSAGES` | `6` | Messages loaded per request |
 

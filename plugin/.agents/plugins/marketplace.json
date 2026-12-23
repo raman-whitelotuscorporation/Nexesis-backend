@@ -1,11 +1,11 @@
 {
-  "name": "whitelotus-local",
+  "name": "nexesis-local",
   "interface": {
-    "displayName": "Whitelotus AI Plugins"
+    "displayName": "Nexesis Plugins"
   },
   "plugins": [
     {
-      "name": "whitelotus-ai",
+      "name": "nexesis-ai",
       "source": {
         "source": "local",
         "path": "./../"

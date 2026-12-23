@@ -1,6 +1,6 @@
 networks:
-  whitelotus:
-    name: whitelotus
+  nexesis:
+    name: nexesis
 
 volumes:
   postgres:
@@ -34,16 +34,16 @@ services:
     environment:
       POSTGRES_USER:     postgres
       POSTGRES_PASSWORD: postgres
-      POSTGRES_DB:       whitelotus
+      POSTGRES_DB:       nexesis
     ports:
       - "5433:5432"
     volumes:
       - postgres:/var/lib/postgresql/data
     networks:
-      - whitelotus
+      - nexesis
     restart: always
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d whitelotus"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d nexesis"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -59,7 +59,7 @@ services:
     volumes:
       - redis:/data
     networks:
-      - whitelotus
+      - nexesis
     restart: always
     healthcheck:
       test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
@@ -80,7 +80,7 @@ services:
       - ./ops/rabbitmq-tls.conf:/etc/rabbitmq/conf.d/40-tls.conf:ro
       - ./certs/rabbitmq:/certs:ro
     networks:
-      - whitelotus
+      - nexesis
     restart: always
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "check_port_connectivity"]
@@ -97,7 +97,7 @@ services:
       dockerfile: session/Dockerfile
       args:
         - APP_DIR=session
-    image: whitelotus_session:local
+    image: nexesis_session:local
     container_name: session
     env_file: .env
     volumes:
@@ -110,7 +110,7 @@ services:
     ports:
       - "8002:8002"
     networks:
-      - whitelotus
+      - nexesis
     restart: always
     depends_on: *depends-infra
     healthcheck:
@@ -123,14 +123,14 @@ services:
       dockerfile: rag/Dockerfile
       args:
         - APP_DIR=rag
-    image: whitelotus_rag:local
+    image: nexesis_rag:local
     container_name: rag
     user: "0:0"
     env_file: .env
     environment:
       - DOCUMENT_STORAGE_BACKEND=postgres
       - POSTGRES_HOST=postgres
-      - PGVECTOR_DSN=postgresql://postgres:postgres@postgres:5432/whitelotus
+      - PGVECTOR_DSN=postgresql://postgres:postgres@postgres:5432/nexesis
       - RABBIT_URL=amqps://guest:guest@rabbitmq:5671/?cafile=/certs/ca.pem
       - REDIS_URL=redis://:${REDIS_PASSWORD:-local-dev-redis}@redis:6379/0
       - LIMITER_REDIS_URI=redis://:${REDIS_PASSWORD:-local-dev-redis}@redis:6379/5
@@ -145,7 +145,7 @@ services:
       - ./certs/rabbitmq/ca.pem:/certs/ca.pem:ro
       - ingest_staging:/data/ingest
     networks:
-      - whitelotus
+      - nexesis
     restart: always
     depends_on:
       <<: *depends-infra
@@ -162,7 +162,7 @@ services:
       dockerfile: integrations/Dockerfile
       args:
         - APP_DIR=integrations
-    image: whitelotus_integrations:local
+    image: nexesis_integrations:local
     container_name: integrations
     env_file: .env
     volumes:
@@ -176,7 +176,7 @@ services:
     ports:
       - "8006:8006"
     networks:
-      - whitelotus
+      - nexesis
     restart: always
     depends_on: *depends-infra
     healthcheck:
@@ -190,7 +190,7 @@ services:
       dockerfile: chat/Dockerfile
       args:
         - APP_DIR=chat
-    image: whitelotus_chat:local
+    image: nexesis_chat:local
     container_name: chat
     env_file: .env
     volumes:
@@ -205,7 +205,7 @@ services:
     # Chat is reached through the REST gateway on the internal Docker network.
     # Do not expose its identity-header trust boundary directly on the host.
     networks:
-      - whitelotus
+      - nexesis
     restart: always
     depends_on:
       <<: *depends-infra
@@ -223,7 +223,7 @@ services:
       dockerfile: user/Dockerfile
       args:
         - APP_DIR=user
-    image: whitelotus_user:local
+    image: nexesis_user:local
     container_name: user
     env_file: .env
     volumes:
@@ -236,7 +236,7 @@ services:
     ports:
       - "8005:8005"
     networks:
-      - whitelotus
+      - nexesis
     restart: always
     depends_on: *depends-infra
     healthcheck:
@@ -247,12 +247,12 @@ services:
     build:
       context: ./docs
       dockerfile: Dockerfile
-    image: whitelotus_docs:local
+    image: nexesis_docs:local
     container_name: docs
     ports:
       - "3001:3001"
     networks:
-      - whitelotus
+      - nexesis
     restart: always
 
   frontend:
@@ -263,12 +263,12 @@ services:
         - NEXT_PUBLIC_API_URL=http://localhost:8000
         - NEXT_PUBLIC_DOCS_URL=http://localhost:3001
         - NEXT_PUBLIC_TURNSTILE_SITE_KEY=${NEXT_PUBLIC_TURNSTILE_SITE_KEY:-}
-    image: whitelotus_frontend:local
+    image: nexesis_frontend:local
     container_name: frontend
     ports:
       - "3000:3000"
     networks:
-      - whitelotus
+      - nexesis
     restart: always
     depends_on:
       rest_api:
@@ -280,7 +280,7 @@ services:
       dockerfile: rest_api/Dockerfile
       args:
         - APP_DIR=rest_api
-    image: whitelotus_rest_api:local
+    image: nexesis_rest_api:local
     container_name: rest_api
     env_file: .env
     environment:
@@ -304,7 +304,7 @@ services:
       - ./certs/rabbitmq/ca.pem:/certs/ca.pem:ro
       - ingest_staging:/data/ingest
     networks:
-      - whitelotus
+      - nexesis
     restart: always
     depends_on:
       <<: *depends-infra

@@ -8,7 +8,7 @@ base_router = APIRouter(tags=["base"])
 
 @base_router.get("/health")
 async def health():
-    return {"status": "OK", "service": "whitelotus-gateway"}
+    return {"status": "OK", "service": "nexesis-gateway"}
 
 
 @base_router.get("/")

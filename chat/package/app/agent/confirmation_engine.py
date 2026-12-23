@@ -135,7 +135,7 @@ class PendingActionStore:
     the async agent event loop.
     """
 
-    KEY_PREFIX = "whitelotus:confirmation:v1"  # retained for compatibility/diagnostics
+    KEY_PREFIX = "nexesis:confirmation:v1"  # retained for compatibility/diagnostics
 
     def __init__(self, redis: RedisLike | None = None, ttl_seconds: int = 900,
                  clock: Callable[[], float] = time.time):

@@ -1,5 +1,5 @@
 """
-Plugin Permissions — Whitelotus AI
+Plugin Permissions — Nexesis
 
 The LLM should NEVER be the security boundary.
 Every tool call goes through this layer first.

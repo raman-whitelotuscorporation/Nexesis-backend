@@ -1,5 +1,5 @@
 """
-End-to-end smoke tests — Whitelotus AI chat service.
+End-to-end smoke tests — Nexesis chat service.
 
 Covers:
   - safety_node          : blocked content → error set, no further processing

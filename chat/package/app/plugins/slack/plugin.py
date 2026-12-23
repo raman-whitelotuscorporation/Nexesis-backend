@@ -1,4 +1,4 @@
-"""Slack Plugin — Whitelotus AI"""
+"""Slack Plugin — Nexesis"""
 from __future__ import annotations
 import re
 import httpx

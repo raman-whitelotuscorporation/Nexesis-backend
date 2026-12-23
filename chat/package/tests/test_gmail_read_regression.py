@@ -29,7 +29,7 @@ from package.app.plugins.email import plugin as email_plugin
     ('show emails about "quarterly review"', '"quarterly review"'),
     ('show emails from last seven days', 'newer_than:7d'),
     ('emails from test@example.com in last seven days', 'from:test@example.com newer_than:7d'),
-    ('show emails about Whitelotus project', 'Whitelotus project'),
+    ('show emails about Nexesis project', 'Nexesis project'),
     ('show inbox emails', 'in:inbox'),
     ('show sent emails', 'in:sent'),
     ('show emails in Trash', 'in:trash'),

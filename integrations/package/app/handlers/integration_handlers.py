@@ -3996,7 +3996,7 @@ async def google_cal_delete_event(
 _GDRIVE_SCOPES = " ".join([
     "openid",
     "https://www.googleapis.com/auth/userinfo.email",
-    # WhiteLotus lists and manages arbitrary existing Drive resources, including
+    # Nexesis lists and manages arbitrary existing Drive resources, including
     # permission changes. drive.file alone is limited to files opened/created via
     # this app or explicitly shared through a Picker; drive.readonly is read-only.
     # The broad drive scope is restricted and requires explicit user consent and

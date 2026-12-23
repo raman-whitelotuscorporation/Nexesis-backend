@@ -1,26 +1,26 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-  "name": "whitelotus-ai",
+  "name": "nexesis-ai",
   "version": "1.0.0",
   "description": "Connect Gmail, Google Drive, Google Calendar, Jira, Slack, and Microsoft Teams to your AI assistant.",
   "skills": "./skills/",
   "author": {
-    "name": "Whitelotus AI",
-    "email": "admin@whitelotus.ai",
+    "name": "Nexesis",
+    "email": "admin@nexesis.ai",
     "url": "http://localhost:8006"
   },
   "homepage": "http://localhost:8006",
-  "repository": "https://gitlab.com/sunilkunkekar/whitelotus_ai",
+  "repository": "https://gitlab.com/sunilkunkekar/nexesis_ai",
   "license": "MIT",
   "keywords": ["gmail", "google-drive", "google-calendar", "jira", "slack", "microsoft-teams", "knowledge-base", "office"],
   "extensions": {
     "com.openai": {
       "apps": "./.app.json",
       "interface": {
-        "displayName": "Whitelotus AI",
+        "displayName": "Nexesis",
         "shortDescription": "Office tools — Gmail, Google Drive, Google Calendar, Jira, Slack, and Microsoft Teams.",
-        "longDescription": "Whitelotus AI connects your office tools to your AI assistant. Search and send Gmail, manage Google Drive files, schedule Google Calendar events, query Jira tickets, send Slack messages, and read Microsoft Teams channels — all from a single chat interface.",
-        "developerName": "Whitelotus AI",
+        "longDescription": "Nexesis connects your office tools to your AI assistant. Search and send Gmail, manage Google Drive files, schedule Google Calendar events, query Jira tickets, send Slack messages, and read Microsoft Teams channels — all from a single chat interface.",
+        "developerName": "Nexesis",
         "category": "Productivity",
         "capabilities": ["Read", "Write"],
         "websiteURL": "http://localhost:8006",

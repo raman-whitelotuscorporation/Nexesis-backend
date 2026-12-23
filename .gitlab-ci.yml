@@ -1,6 +1,6 @@
 workflow:
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'   # MR pipelines: security jobs only (see mcp_* jobs)
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'   # MR pipelines: security jobs only
     - if: '$CI_COMMIT_BRANCH == "main"'
     - when: never
 
@@ -13,12 +13,15 @@ variables:
   AWS_REGION: us-east-1
   AWS_ACCOUNT_ID: "926371223848"
   ECR_REGISTRY: "$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
-  REPO: whitelotus-ai
+  REPO: nexesis-ai
   # All service images in one release share the full immutable commit SHA.
   TAG: $CI_COMMIT_SHA
   NEXT_PUBLIC_API_URL: "https://54.81.1.130.nip.io"
   NEXT_PUBLIC_DOCS_URL: "https://54.81.1.130.nip.io/docs"
-  GIT_CLONE_PATH: $CI_BUILDS_DIR/$CI_CONCURRENT_ID/$CI_PROJECT_PATH
+  # Isolate every job checkout, including jobs handled by separate runner processes.
+  GIT_CLONE_PATH: "$CI_BUILDS_DIR/$CI_JOB_ID/$CI_PROJECT_PATH"
+  # Start from a clean repository instead of reusing potentially conflicting .git state.
+  GIT_STRATEGY: clone
   GIT_DEPTH: 1
   DOCKER_BUILDKIT: 1
 
@@ -84,9 +87,53 @@ source_validate:
   - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
   - if: '$CI_COMMIT_BRANCH == "main"'
 
+# Shared uv bootstrap for MCP jobs. Installs uv without Python venv/pip/ensurepip.
+.uv_bootstrap:
+  before_script:
+    - |
+        set -eo pipefail
+
+        UV_BIN_DIR="$CI_PROJECT_DIR/.ci-bin"
+        mkdir -p "$UV_BIN_DIR"
+
+        curl --retry 3 --retry-delay 2 \
+          --fail --silent --show-error --location \
+          https://astral.sh/uv/install.sh \
+          | env UV_UNMANAGED_INSTALL="$UV_BIN_DIR" sh
+
+        export PATH="$UV_BIN_DIR:$PATH"
+
+        command -v uv
+        uv --version
+
+        # Always use Apple Silicon ARM64 Python.
+        export UV_PYTHON_ARCH=aarch64
+
+        # Install managed Python 3.13.
+        uv python install --managed-python 3.13
+
+        # Explicitly select the managed interpreter.
+        export UV_PYTHON="$(uv python find --managed-python 3.13)"
+
+        echo "Selected Python: $UV_PYTHON"
+
+        # Validate architecture before installing dependencies.
+        "$UV_PYTHON" -c '
+        import platform
+        import sys
+
+        print("Python:", sys.version)
+        print("Executable:", sys.executable)
+        print("Architecture:", platform.machine())
+
+        assert platform.machine() == "arm64", \
+            f"Expected ARM64 Python, got {platform.machine()}"
+        '
+
 # Security regression tests for the MCP server + its OAuth login (redirect_uri allow-list, PKCE,
 # token audience/kind checks, 401 discovery) and the gateway's refusal of MCP-audience tokens.
 mcp_security_tests:
+  extends: .uv_bootstrap
   stage: validate
   tags:
     - local
@@ -99,47 +146,48 @@ mcp_security_tests:
     paths:
       - .uv-cache/
   script:
-    - python3 -m venv .ci-venv && .ci-venv/bin/pip install --quiet uv
-    - export PATH="$CI_PROJECT_DIR/.ci-venv/bin:$PATH"
     - |
-      (cd integrations \
-        && UV_PROJECT_ENVIRONMENT="$CI_PROJECT_DIR/.venv-integrations" uv sync --frozen --extra dev \
-        && PYTHONPATH=. "$CI_PROJECT_DIR/.venv-integrations/bin/python" -m pytest package/tests -q)
+      (
+        cd integrations
+        UV_PROJECT_ENVIRONMENT="$CI_PROJECT_DIR/.venv-integrations" uv sync --frozen --extra dev
+        PYTHONPATH=. "$CI_PROJECT_DIR/.venv-integrations/bin/python" -m pytest package/tests -q
+      )
     - |
-      (cd rest_api \
-        && UV_PROJECT_ENVIRONMENT="$CI_PROJECT_DIR/.venv-rest-api" uv sync --frozen --extra dev \
-        && PYTHONPATH=. "$CI_PROJECT_DIR/.venv-rest-api/bin/python" -m pytest package/tests/test_mcp_token_isolation.py -q)
+      (
+        cd rest_api
+        UV_PROJECT_ENVIRONMENT="$CI_PROJECT_DIR/.venv-rest-api" uv sync --frozen --extra dev
+        PYTHONPATH=. "$CI_PROJECT_DIR/.venv-rest-api/bin/python" -m pytest package/tests/test_mcp_token_isolation.py -q
+      )
     # The scanner gate has its own unit tests (fail-closed behaviour, allow-list expiry).
     - "$CI_PROJECT_DIR/.venv-integrations/bin/python -m pytest ops/mcp_scan/tests -q"
 
-# Scan every tool NexesisAI exposes over MCP with Cisco's mcp-scanner (https://github.com/cisco-ai-defense/mcp-scanner).
+# Scan every tool NexesisAI exposes over MCP with Cisco's mcp-scanner.
 # Offline YARA analyzer by default: no API key, and no tool metadata leaves the runner.
 # mcp-scanner exits 0 even on findings, so ops/mcp_scan/gate.py decides pass/fail (fail-closed).
 mcp_scan:
+  extends: .uv_bootstrap
   stage: validate
   tags:
     - local
   rules: *mcp_rules
   variables:
-    MCP_SCANNER_VERSION: "4.8.9"        # pinned: bump deliberately, review the changelog
-    # MCP_SCAN_ANALYZERS: "yara"         # default. Adding api/llm analyzers sends tool metadata to third parties.
+    MCP_SCANNER_VERSION: "4.8.9"
+    # MCP_SCAN_ANALYZERS: "yara"
     UV_CACHE_DIR: $CI_PROJECT_DIR/.uv-cache
   cache:
     key: uv-cache
     paths:
       - .uv-cache/
   script:
-    - python3 -m venv .ci-venv && .ci-venv/bin/pip install --quiet uv
-    - export PATH="$CI_PROJECT_DIR/.ci-venv/bin:$PATH"
-    # 1) install the pinned scanner in its own environment
+    # 1) Install the pinned scanner in its own environment.
     - uv venv --quiet .venv-scan && uv pip install --quiet --python .venv-scan/bin/python "cisco-ai-mcp-scanner==${MCP_SCANNER_VERSION}"
     - export MCP_SCANNER_BIN="$CI_PROJECT_DIR/.venv-scan/bin/mcp-scanner"
-    # 2) prove the scanner still flags a known-malicious tool (otherwise a "pass" means nothing)
+    # 2) Prove the scanner still flags a known-malicious tool (otherwise a "pass" means nothing).
     - python3 ops/mcp_scan/gate.py --self-test
-    # 3) export the full tool catalogue (live plugin registry + static fallback) without starting any server
+    # 3) Export the full tool catalogue (live plugin registry + static fallback) without starting any server.
     - (cd chat && UV_PROJECT_ENVIRONMENT="$CI_PROJECT_DIR/.venv-chat" uv sync --frozen)
     - .venv-chat/bin/python ops/mcp_scan/export_mcp_tools.py --out mcp-tools.json
-    # 4) scan + gate. Fails the pipeline on HIGH/MEDIUM/UNKNOWN findings, scan errors or a partial catalogue.
+    # 4) Scan + gate. Fails the pipeline on HIGH/MEDIUM/UNKNOWN findings, scan errors or a partial catalogue.
     - python3 ops/mcp_scan/gate.py --tools mcp-tools.json --report mcp-scan-report.json
   artifacts:
     when: always
@@ -147,6 +195,7 @@ mcp_scan:
     paths:
       - mcp-tools.json
       - mcp-scan-report.json
+  needs: [mcp_security_tests]
 
 # ── Build & Push ──────────────────────────────────────────────────────────────
 
@@ -276,9 +325,9 @@ deploy:
   stage: deploy
   tags:
     - local
-  resource_group: production        # never run two deployments at once
+  resource_group: production
   timeout: 35m
-  interruptible: false              # do not cancel a rollout half-way
+  interruptible: false
   variables:
     SSH_OPTS: "-o StrictHostKeyChecking=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=40"
   before_script:

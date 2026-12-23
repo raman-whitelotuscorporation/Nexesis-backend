@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 _BASE = f"{settings.INTEGRATIONS_SERVICE_URL}/api/integrations-svc"
 
 # Drive is an explicit integration. Generic "document"/"file" language belongs
-# to the Whitelotus Knowledge Base unless the user explicitly says Drive.
+# to the Nexesis Knowledge Base unless the user explicitly says Drive.
 # "move" selects folder tools only when moving a file/folder INTO another folder.
 # "access" selects list_permissions only when asking who has access to a named file or sharing.
 

@@ -3,8 +3,8 @@
 name: app
 
 networks:
-  whitelotus:
-    name: whitelotus
+  nexesis:
+    name: nexesis
 
 volumes:
   postgres:
@@ -74,7 +74,7 @@ services:
     volumes:
       - postgres:/var/lib/postgresql/data
     networks:
-      - whitelotus
+      - nexesis
     mem_limit: 160m
     mem_reservation: 112m
     cpu_shares: 256
@@ -96,7 +96,7 @@ services:
     volumes:
       - redis:/data
     networks:
-      - whitelotus
+      - nexesis
     mem_limit: 48m
     mem_reservation: 24m
     cpu_shares: 128
@@ -121,9 +121,9 @@ services:
       - ./ops/rabbitmq-tls.conf:/etc/rabbitmq/conf.d/40-tls.conf:ro
       - ./certs/rabbitmq:/certs:ro
       - rabbitmq_data:/var/lib/rabbitmq
-      - ./ops/rabbitmq.conf:/etc/rabbitmq/conf.d/30-whitelotus.conf:ro
+      - ./ops/rabbitmq.conf:/etc/rabbitmq/conf.d/30-nexesis.conf:ro
     networks:
-      - whitelotus
+      - nexesis
     # The previous 96 MiB cap can starve the Erlang VM and broker startup.
     # Keep this bounded while retaining host memory headroom.
     mem_limit: 224m
@@ -160,7 +160,7 @@ services:
       - RABBIT_PREFETCH_COUNT=1
       - RABBIT_READY_FILE=/tmp/session-rabbit-ready
     networks:
-      - whitelotus
+      - nexesis
     mem_limit: 96m
     mem_reservation: 64m
     cpu_shares: 128
@@ -217,7 +217,7 @@ services:
       - INTERNAL_HTTP_MAX_CONNECTIONS=4
       - INTERNAL_HTTP_MAX_KEEPALIVE=2
     networks:
-      - whitelotus
+      - nexesis
     volumes:
       - ./certs/rabbitmq/ca.pem:/certs/ca.pem:ro
       - ingest_staging:/data/ingest
@@ -238,7 +238,7 @@ services:
       start_period: 240s
 
   integrations:
-    image: ${ECR_REGISTRY}/whitelotus-ai:integrations-${TAG:-latest}
+    image: ${ECR_REGISTRY}whitelotus-ai:integrations-${TAG:-latest}
     container_name: integrations
     env_file: .env.prod
     environment:
@@ -259,7 +259,7 @@ services:
       - INTERNAL_HTTP_MAX_CONNECTIONS=4
       - INTERNAL_HTTP_MAX_KEEPALIVE=2
     networks:
-      - whitelotus
+      - nexesis
     # The integrations process imports several provider SDKs during startup.
     # 96 MiB/0.04 CPU left it at 97.7% memory and starved the health probe.
     mem_limit: 160m
@@ -304,7 +304,7 @@ services:
       - INTERNAL_HTTP_MAX_CONNECTIONS=6
       - INTERNAL_HTTP_MAX_KEEPALIVE=3
     networks:
-      - whitelotus
+      - nexesis
     volumes:
       - ./certs/rabbitmq/ca.pem:/certs/ca.pem:ro
       - ./ops/healthcheck.sh:/healthcheck.sh:ro
@@ -339,7 +339,7 @@ services:
       - RABBIT_PREFETCH_COUNT=1
       - RABBIT_READY_FILE=/tmp/user-rabbit-ready
     networks:
-      - whitelotus
+      - nexesis
     mem_limit: 112m
     mem_reservation: 72m
     cpu_shares: 128
@@ -391,7 +391,7 @@ services:
       - ingest_staging:/data/ingest
       - ./ops/healthcheck.sh:/healthcheck.sh:ro
     networks:
-      - whitelotus
+      - nexesis
     logging: *default-logging
     restart: always
     depends_on:
@@ -421,7 +421,7 @@ services:
       - HOSTNAME=0.0.0.0
       - PORT=3000
     networks:
-      - whitelotus
+      - nexesis
     mem_limit: 144m
     mem_reservation: 80m
     cpu_shares: 256
@@ -439,7 +439,7 @@ services:
     image: ${ECR_REGISTRY}/whitelotus-ai:docs-${TAG:-latest}
     container_name: docs
     networks:
-      - whitelotus
+      - nexesis
     mem_limit: 16m
     mem_reservation: 8m
     cpu_shares: 64
@@ -461,7 +461,7 @@ services:
       - certbot_conf:/etc/letsencrypt:ro
       - certbot_www:/var/www/certbot
     networks:
-      - whitelotus
+      - nexesis
     mem_limit: 24m
     mem_reservation: 12m
     cpu_shares: 128

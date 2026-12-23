@@ -70,7 +70,7 @@ MCP_TOOLS: list[dict] = [
         "description": (
             "Use this when the user asks about company policies, HR procedures, "
             "internal documentation, project guidelines, or onboarding steps. "
-            "Searches the Whitelotus vector knowledge base."
+            "Searches the Nexesis vector knowledge base."
         ),
         "inputSchema": {
             "type": "object",

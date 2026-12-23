@@ -36,7 +36,7 @@ _compiled_graph = None
 def get_graph():
     global _compiled_graph
     if _compiled_graph is None:
-        logger.info("Compiling WhiteLotus agent graph...")
+        logger.info("Compiling Nexesis agent graph...")
         _compiled_graph = _build_graph().compile()
         logger.info("LangGraph agent graph compiled successfully.")
     return _compiled_graph

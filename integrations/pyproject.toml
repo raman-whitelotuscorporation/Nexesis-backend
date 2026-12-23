@@ -2,7 +2,7 @@
 name = "integrations"
 requires-python = ">=3.12"
 version = "0.0.0"
-description = "External integrations service for Whitelotus AI"
+description = "External integrations service for Nexesis"
 dependencies = [
     "tzdata>=2024.1",
     "fastapi[standard]==0.163.1",

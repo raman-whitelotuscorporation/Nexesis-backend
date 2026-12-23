@@ -19,7 +19,7 @@ logging.config.dictConfig(
 logger = logging.getLogger("main")
 
 app = FastAPI(
-    title="Whitelotus — Integrations Service",
+    title="Nexesis — Integrations Service",
     version="1.0.0",
     docs_url="/docs" if settings.DEVELOP else None,
     redoc_url=None,

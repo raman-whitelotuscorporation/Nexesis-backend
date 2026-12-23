@@ -1,21 +1,21 @@
 dependencies:
   tools:
     - type: "mcp"
-      value: "whitelotus-integrations"
+      value: "nexesis-integrations"
       description: "List Jira issues or get a specific ticket by key"
       transport: "streamable_http"
       url: "http://localhost:8006/mcp"
       tool: "get_jira_info"
 
     - type: "mcp"
-      value: "whitelotus-integrations"
+      value: "nexesis-integrations"
       description: "List available Slack channels"
       transport: "streamable_http"
       url: "http://localhost:8006/mcp"
       tool: "slack_channels"
 
     - type: "mcp"
-      value: "whitelotus-integrations"
+      value: "nexesis-integrations"
       description: "Send a message to a Slack channel after user confirmation"
       transport: "streamable_http"
       url: "http://localhost:8006/mcp"

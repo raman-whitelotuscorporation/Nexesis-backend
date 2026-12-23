@@ -1,15 +1,21 @@
 # Python
 __pycache__/
+**/__pycache__/
 *.py[cod]
 *.pyo
 .venv/
+**/.venv/
+.venv-scan/
 venv/
 env/
 *.egg-info/
 .uv/
 .pytest_cache/
+**/.pytest_cache/
 .mypy_cache/
+**/.mypy_cache/
 .ruff_cache/
+**/.ruff_cache/
 
 # Env / secrets
 .env
@@ -35,15 +41,32 @@ frontend/tsconfig.tsbuildinfo
 
 # General
 .DS_Store
+**/.DS_Store
 *.log
 coverage/
+**/coverage/
 .coverage
+**/.coverage
 htmlcov/
+**/htmlcov/
 
 # IDE
 .vscode/
 .idea/
+pyrightconfig.json
 
 # Generated TLS certificates and keys
 certs/
+
+# Security / scan reports (CI-generated artifacts, not committed)
 zap-reports/
+gitleaks-history-redacted.log
+mcp-scan-report.json
+mcp-tools.json
+
+# Misc root artifacts
+expect:
+package-lock.json
+
+# Experimental / POC
+mcp_scanner_poc/

@@ -69,7 +69,7 @@ async def _get_tools() -> list[dict]:
 
 MCP_VERSION        = "2024-11-05"
 PROTOCOL_VERSION   = MCP_VERSION
-SERVER_NAME        = "whitelotus-ai"
+SERVER_NAME        = "nexesis-ai"
 SERVER_VERSION     = "1.0.0"
 
 
@@ -338,7 +338,7 @@ async def _handle_message(
     # ── skills/get ────────────────────────────────────────────────────────────
     if method == "skills/get":
         uri = params.get("uri", "")
-        # uri format: skill://whitelotus-ai/<skill_name>/SKILL.md
+        # uri format: skill://nexesis-ai/<skill_name>/SKILL.md
         for entry in _all_skill_entries():
             if entry["uri"] == uri:
                 return _ok(id_, entry)

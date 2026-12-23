@@ -30,9 +30,9 @@ PROJECT_NAME        = "Project Atlas"
 JIRA_ISSUE_KEY      = "PAY-123"
 NONEXISTENT_JIRA    = "WLTEST-999999"
 NONEXISTENT_SLACK   = "WLTEST-ANTARCTICA-999"
-NONEXISTENT_SUBJECT = "WhiteLotusAI Antarctic Office Budget Approval"
-NONEXISTENT_FILE    = "WhiteLotusAI Antarctic Office Budget Approval"
-NONEXISTENT_EVENT   = "WhiteLotusAI Antarctic Office Approval Meeting"
+NONEXISTENT_SUBJECT = "Nexesis Antarctic Office Budget Approval"
+NONEXISTENT_FILE    = "Nexesis Antarctic Office Budget Approval"
+NONEXISTENT_EVENT   = "Nexesis Antarctic Office Approval Meeting"
 TEST_ATTENDEE_EMAIL = "test.user@example.com"
 
 

@@ -81,7 +81,7 @@ def _build_auto_router_llm() -> "BaseChatModel" | Any:
     if provider not in {"openrouter", "openai", "ollama"}:
         raise ValueError(
             f"LiteLLM Auto Router does not support configured provider {provider!r} "
-            "in this WhiteLotusAI adapter. Use openrouter, openai, or ollama."
+            "in this Nexesis adapter. Use openrouter, openai, or ollama."
         )
 
     if provider in {"openrouter", "openai"} and not api_key:
@@ -110,8 +110,8 @@ def _build_auto_router_llm() -> "BaseChatModel" | Any:
         if provider == "openrouter":
             params["api_base"] = settings.OPENROUTER_BASE_URL
             params["extra_headers"] = {
-                "HTTP-Referer": "https://whitelotus.ai",
-                "X-Title": "Whitelotus AI",
+                "HTTP-Referer": "https://nexesis.ai",
+                "X-Title": "Nexesis",
             }
             # Inject reasoning control into litellm_params so it is sent as
             # part of the request body for every call through this deployment.
@@ -153,7 +153,7 @@ def _build_auto_router_llm() -> "BaseChatModel" | Any:
         },
     ]
 
-    # WhiteLotus already implements bounded retries and circuit breaking around
+    # Nexesis already implements bounded retries and circuit breaking around
     # LangChain invocations. Disable Router-level retries to avoid multiplying
     # those retry budgets.
     router = Router(model_list=model_list, num_retries=0)
@@ -174,7 +174,7 @@ def _build_auto_router_llm() -> "BaseChatModel" | Any:
         temperature=settings.LLM_TEMPERATURE,
         max_tokens=settings.MAX_TOKENS,
         request_timeout=settings.LLM_TIMEOUT,
-        # WhiteLotusAI owns retry/backoff/circuit-breaker policy in resilience.py.
+        # Nexesis owns retry/backoff/circuit-breaker policy in resilience.py.
         max_retries=0,
     )
 
@@ -194,7 +194,7 @@ def get_agent_completion_config(model: str | None = None, max_tokens: int | None
         "model": model_id,
         "temperature": 0.0,
         "timeout": settings.PLANNER_TIMEOUT,
-        # WhiteLotus owns retry, fallback and circuit-breaker policy.
+        # Nexesis owns retry, fallback and circuit-breaker policy.
         "num_retries": 0,
         "max_retries": 0,
     }
@@ -206,7 +206,7 @@ def get_agent_completion_config(model: str | None = None, max_tokens: int | None
             "api_key": settings.LLM_API_KEY,
             "api_base": settings.OPENROUTER_BASE_URL,
             "extra_headers": {
-                "HTTP-Referer": "https://whitelotus.ai",
+                "HTTP-Referer": "https://nexesis.ai",
                 "X-Title": "Nexesis",
             },
             "max_completion_tokens": budget,
@@ -278,8 +278,8 @@ def get_llm() -> "BaseChatModel" | Any:
             max_tokens=settings.MAX_TOKENS,
             timeout=settings.LLM_TIMEOUT,
             default_headers={
-                "HTTP-Referer": "https://whitelotus.ai",
-                "X-Title":      "Whitelotus AI",
+                "HTTP-Referer": "https://nexesis.ai",
+                "X-Title":      "Nexesis",
             },
             # Optional: cap hidden chain-of-thought on reasoning models so the visible
             # answer is not starved of its max_tokens budget (ANSWER_REASONING_MODE).
@@ -329,8 +329,8 @@ def make_llm(model: str) -> "BaseChatModel" | Any:
             max_tokens=settings.MAX_TOKENS,
             timeout=settings.LLM_TIMEOUT,
             default_headers={
-                "HTTP-Referer": "https://whitelotus.ai",
-                "X-Title": "Whitelotus AI",
+                "HTTP-Referer": "https://nexesis.ai",
+                "X-Title": "Nexesis",
             },
             **_extra,
         )

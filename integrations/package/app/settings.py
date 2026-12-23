@@ -11,7 +11,7 @@ class settings:
     POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "postgres")
     POSTGRES_HOST     = os.getenv("POSTGRES_HOST", "postgres")
     POSTGRES_PORT     = os.getenv("POSTGRES_PORT", "5432")
-    POSTGRES_DB       = os.getenv("POSTGRES_DB", "whitelotus")
+    POSTGRES_DB       = os.getenv("POSTGRES_DB", "nexesis")
 
     REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
     CACHE_TTL = int(os.getenv("INTEGRATIONS_CACHE_TTL", "60"))

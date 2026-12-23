@@ -1,4 +1,4 @@
-"""Minimal shared state for the WhiteLotus agent graph."""
+"""Minimal shared state for the Nexesis agent graph."""
 from __future__ import annotations
 from typing import Annotated, Any
 from langchain_core.messages import BaseMessage

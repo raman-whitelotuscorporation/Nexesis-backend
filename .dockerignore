@@ -11,17 +11,19 @@ client_secret*.json
 
 # Dev artifacts
 **/.venv/
+.venv-scan/
 **/__pycache__/
 **/*.pyc
 **/.ruff_cache/
 **/.pytest_cache/
+**/.mypy_cache/
 **/node_modules/
 frontend/.next/
 **/coverage/
 **/.coverage
+**/htmlcov/
 **/*.log
 **/*.egg-info/
-**/.mypy_cache/
 
 # Git
 .git/
@@ -48,6 +50,26 @@ plugin/.agents
 ollama/
 base_python_image/
 frontend/tsconfig.tsbuildinfo
+
+# Ops / scripts
+ops/
+sync_to_github.sh
+zap-scan.sh
+mcp-scan.sh
+
+# Scan / security reports
+gitleaks-history-redacted.log
+mcp-scan-report.json
+mcp-tools.json
+zap-reports/
+
+# Experimental / POC
+mcp_scanner_poc/
+
+# Misc root artifacts
+expect:
+package-lock.json
+pyrightconfig.json
 
 # Generated TLS certificates and keys
 certs/

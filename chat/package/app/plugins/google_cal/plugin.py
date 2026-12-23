@@ -1,4 +1,4 @@
-"""Google Calendar Plugin — Whitelotus AI"""
+"""Google Calendar Plugin — Nexesis"""
 from __future__ import annotations
 import re
 import httpx

@@ -48,7 +48,7 @@ package/app/
 | Variable | Default | Description |
 |---|---|---|
 | `CHROMA_PATH` | `/opt/app/chroma_data` | ChromaDB persistence path |
-| `CHROMA_COLLECTION` | `whitelotus_docs` | Collection name |
+| `CHROMA_COLLECTION` | `nexesis_docs` | Collection name |
 | `EMBED_MODEL` | `all-MiniLM-L6-v2` | Sentence transformer model |
 | `RAG_TOP_K` | `3` | Results returned per search |
 | `RAG_CHUNK_SIZE` | `500` | Words per chunk |
