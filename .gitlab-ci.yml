@@ -13,7 +13,7 @@ variables:
   AWS_REGION: us-east-1
   AWS_ACCOUNT_ID: "926371223848"
   ECR_REGISTRY: "$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
-  REPO: nexesis-ai
+  REPO: whitelotus-ai
   # All service images in one release share the full immutable commit SHA.
   TAG: $CI_COMMIT_SHA
   NEXT_PUBLIC_API_URL: "https://54.81.1.130.nip.io"

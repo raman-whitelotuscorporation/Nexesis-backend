@@ -238,7 +238,7 @@ services:
       start_period: 240s
 
   integrations:
-    image: ${ECR_REGISTRY}whitelotus-ai:integrations-${TAG:-latest}
+    image: ${ECR_REGISTRY}/whitelotus-ai:integrations-${TAG:-latest}
     container_name: integrations
     env_file: .env.prod
     environment:
