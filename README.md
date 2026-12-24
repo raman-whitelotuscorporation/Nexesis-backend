@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="Pasted 18-12-2026 at 17.56.35.png" alt="Nexesis logo" width="104" />
+  <img src="https://raw.githubusercontent.com/raman-whitelotuscorporation/Nexesis-frontend/main/public/branding/client-logo.webp" alt="Nexesis logo" width="104" />
 </p>
  
 <h1 align="center">Nexesis</h1>
@@ -28,7 +28,7 @@ The language-model provider and model are selected through server-side configura
 
 The following image is the application preview included in the repository.
 
-![Nexesis chat workspace](frontend/public/app-preview.png)
+![Nexesis chat workspace](https://raw.githubusercontent.com/raman-whitelotuscorporation/Nexesis-frontend/main/public/app-preview.png)
 
 ## Current capabilities
 
